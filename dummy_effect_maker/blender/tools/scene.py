@@ -37,6 +37,66 @@ class UpdateEffectsTool(BaseTool):
         return [r.name for r in roots]
 
 
+class DeleteSelectedEffectsTool(BaseTool):
+    """サイドバーの「選択したエフェクト」の「削除」から使う (タブには出さない)。"""
+    label = u"選択したエフェクトを削除"
+    tab = TAB
+    hidden = True
+    confirm = True     # ボタンを押すと確認してから
+    hosts = ("blender",)
+    tooltip = (u"選択しているエフェクトだけを削除します (ほかのエフェクトはそのまま。Ctrl+Z で戻せます)。\n"
+               u"画ぶれ・手ブレ・スミアは、元のオブジェクトを元に戻してから消します。")
+
+    def run(self, ctx, **v):
+        import bpy
+        roots = rt.selected_roots(bpy.context)
+        if not roots:
+            raise ToolError(u"削除するエフェクト (ルートか、その中の物) を選択してください")
+        names = []
+        for root in roots:
+            names.append(root.name)
+            # 使っていたエフェクト (風を使う雨など) と、使われていたエフェクト (爆発が隠していた弾など) は、
+            # 消した後に計算し直す
+            users = dependents(root) + [v for _, v in root.items()
+                                        if getattr(v, "get", None) and v != root and v.get(rt.TYPE_KEY)]
+            delete_effect(root)
+            for user in users:
+                if user.name in bpy.data.objects:
+                    rt.update_root(user)
+            ctx.log(u"  %s を削除しました" % names[-1])
+        return names
+
+
+def dependents(root):
+    """root をカスタムプロパティで指しているほかのエフェクト (風を使う雨、弾を使う爆発など)。"""
+    out = []
+    for r in rt.effect_roots():
+        if r == root:
+            continue
+        if any(r.get(k) == root for k in r.keys()):
+            out.append(r)
+    return out
+
+
+def delete_effect(root):
+    """エフェクト 1 つを削除する (作った物・コントロールごと)。ほかの物に加えた変更は先に元に戻す。"""
+    import bpy
+    bd.release(root)
+    objects = [o for o in bpy.data.objects if o.get(rt.TAG_KEY) and o != root and rt.root_of(o) == root]
+    for ctrl in rt.controls(root):
+        if ctrl not in objects:
+            objects.append(ctrl)
+    for obj in objects:
+        if obj.name in bpy.data.objects:
+            bpy.data.objects.remove(obj, do_unlink=True)
+    rt.delete_owned(root)
+    bpy.data.objects.remove(root, do_unlink=True)
+    for coll in (bpy.data.meshes, bpy.data.materials, bpy.data.curves, bpy.data.lattices):
+        for idb in list(coll):
+            if idb.get(rt.TAG_KEY) and idb.users == 0:
+                coll.remove(idb)
+
+
 class DeleteAllTool(BaseTool):
     label = u"ダミーエフェクトを全削除"
     tab = TAB

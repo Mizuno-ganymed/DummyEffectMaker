@@ -63,9 +63,11 @@ LINE_THICKNESS_ATTR = "dfx_thick"   # 太さの倍率
 CREATE_PARAMS = ("focus_radius",)
 FOCUS_DEFAULT_RADIUS = 0.3
 LIVE_PARAMS = ("length", "thickness", "tip_shape", "tip_width", "overscan",
-               "color", "opacity", "distance")
+               "color", "opacity", "distance", "density_show")
+DENSITY_VIEW_COLOR = (0.2, 0.85, 1.0)   # むらの表示の線の色 (水色)
+VIEW_ONLY_ATTR = "dfx_viewOnly"         # ビューポートで見るだけの物 (ベイクで消す)
 REBUILD_PARAMS = ("count", "length_random", "thickness_random", "density_noise", "density_clumps",
-                  "seed", "motion", "grow_frames", "flicker_interval")
+                  "density_period", "seed", "motion", "grow_frames", "flicker_interval")
 # 前の版で作った集中線 (このアトリビュートが無い) を更新する時の値 (見た目が変わらないように)
 OLD_DEFAULTS = {"density_noise": 0.0}
 
@@ -133,34 +135,102 @@ DENSITY_SAMPLES = 720     # 密度の表の細かさ (全周)
 DENSITY_CONTRAST = 5.0    # 密度 = exp(これ × むら × (ノイズ - 1))。むら 1 で一番まばらな所は密な所の約 1/150
 
 
+def _knot_set(seed, n, key=None):
+    """ノイズの山谷の高さ n 個 (key = 何回目の「むらが動く間隔」か。None は動かない時)。"""
+    rng = random.Random("%s-density" % seed if key is None else "%s-density-%d" % (seed, key))
+    return [rng.random() for _ in range(n)]
+
+
+def _smooth(f):
+    return f * f * (3.0 - 2.0 * f)
+
+
+def _density_knots(seed, clumps, frame=0.0, period=0):
+    """全周に clumps 個のノイズの山谷の高さ。period > 0 なら、period フレームごとに別の高さへなめらかに移る。"""
+    n = max(2, int(clumps))
+    if period <= 0:
+        return _knot_set(seed, n)
+    x = float(frame) / period
+    k = int(math.floor(x))
+    f = _smooth(x - k)
+    return [p + (q - p) * f for p, q in zip(_knot_set(seed, n, k), _knot_set(seed, n, k + 1))]
+
+
+def _normalized(knots):
+    """一番低い山 0・高い山 1 に揃える。"""
+    lo, hi = min(knots), max(knots)
+    return [(k - lo) / (hi - lo) if hi > lo else 0.5 for k in knots]
+
+
+def _sample_plan(n, samples):
+    """全周を samples 等分した点ごとの (左の山, 右の山, 間の割合 (なめらか))。"""
+    plan = []
+    for k in range(samples):
+        x = float(k) / samples * n
+        i = int(math.floor(x))
+        plan.append((i % n, (i + 1) % n, _smooth(x - i)))
+    return plan
+
+
+def _density_values(knots, gamma, samples):
+    """全周を samples 等分した点ごとの密度 exp(gamma × (ノイズ - 1)) (一番密な山の所が 1)。"""
+    return [math.exp(gamma * (knots[i] + (knots[j] - knots[i]) * f - 1.0))
+            for i, j, f in _sample_plan(len(knots), samples)]
+
+
+# ---------------------------------------------------------------- むらの表示
+VIEW_SAMPLES = 96           # むらの表示の線の点の数 (全周)
+VIEW_RADIUS = 0.12          # むらの表示: 一番まばらな方向の半径 (画面の横幅の半分 = 1)
+VIEW_REACH = 0.4            # むらの表示: 一番密な方向で、ここまで外へ張り出す
+
+
+def density_view(seed, amount, clumps, frame=0.0, period=0, samples=VIEW_SAMPLES):
+    """むらの表示: 角度 2π × s / samples ごとの密度 (一番密な所 1。むら 0 なら全部 1)。"""
+    knots = _normalized(_density_knots(seed, clumps, frame, period))
+    return _density_values(knots, DENSITY_CONTRAST * max(0.0, min(1.0, float(amount))), samples)
+
+
+def density_view_points(seed, amount, clumps, frame, period, center, samples=VIEW_SAMPLES):
+    """むらの表示の線の点 (_frame の座標)。中心の円の中心から、密な方向ほど外へ張り出す閉じた線。
+    最後の点は最初と同じ (samples + 1 点)。"""
+    dens = density_view(seed, amount, clumps, frame, period, samples)
+    pts = []
+    for s in range(samples + 1):
+        a = 2.0 * math.pi * (s % samples) / samples
+        r = VIEW_RADIUS + VIEW_REACH * dens[s % samples]
+        pts.append((center[0] + r * math.cos(a), center[1] + r * math.sin(a)))
+    return pts
+
+
+def view_period(v):
+    """むらの表示が動く間隔 (むらの場所が動くのは「伸びて移動」の時だけ。ほかは 0 = 動かない)。"""
+    return int(v["density_period"]) if v["motion"] == MOTION_GROW else 0
+
+
+def density_key_range(period, start, end):
+    """むらが動く時に使う「間隔の何回目か」の範囲 (最初, 最後)。タイムスライダーの範囲の前後 1 回分も。"""
+    if period <= 0:
+        return None
+    return int(math.floor(float(start) / period)) - 1, int(math.floor(float(end) / period)) + 2
+
+
 class DensityWarp(object):
     """全周の「均等な位置」u (0〜1) → 角度 (ラジアン)。ノイズの密度 d(角度) が高い所ほど線が集まる。
 
     d = exp(5 × amount × (n - 1))   (n は全周で clumps 個の山谷がある、なめらかな乱数。一番低い所 0・高い所 1)
     amount = 0 なら u × 2π そのまま (今までと同じ並び)。大きいほど谷が深く、谷の線が間引かれる
     (一番まばらな所は密な所の、むら 0.25 で約 1/3.5、0.5 で約 1/12、1 で約 1/150)。
+    period > 0 なら、frame の時点のノイズ (山谷が period フレームごとに別の所へ移る)。
     線の並べ方 (均等に散らす・空いている所を探す) は u の上で行い、最後に角度に直す。
     """
 
-    def __init__(self, seed, amount, clumps):
+    def __init__(self, seed, amount, clumps, frame=0.0, period=0):
         self.amount = max(0.0, min(1.0, float(amount)))
         self.cdf = None
         if self.amount <= 0.0:
             return
-        rng = random.Random("%s-density" % seed)
-        n = max(2, int(clumps))
-        knots = [rng.random() for _ in range(n)]
-        lo, hi = min(knots), max(knots)
-        knots = [(k - lo) / (hi - lo) if hi > lo else 0.5 for k in knots]   # 一番低い山 0・高い山 1 に揃える
-        gamma = DENSITY_CONTRAST * self.amount
-        dens = []
-        for k in range(DENSITY_SAMPLES):
-            x = float(k) / DENSITY_SAMPLES * n
-            i = int(math.floor(x))
-            f = x - i
-            f = f * f * (3.0 - 2.0 * f)
-            v = knots[i % n] + (knots[(i + 1) % n] - knots[i % n]) * f
-            dens.append(math.exp(gamma * (v - 1.0)))
+        knots = _normalized(_density_knots(seed, clumps, frame, period))
+        dens = _density_values(knots, DENSITY_CONTRAST * self.amount, DENSITY_SAMPLES)
         total = sum(dens)
         cdf, acc = [0.0], 0.0
         for d in dens:
@@ -180,6 +250,22 @@ class DensityWarp(object):
         f = (u - cdf[k]) / span if span > 0 else 0.0
         return 2.0 * math.pi * (k + f) / DENSITY_SAMPLES
 
+    def unit_of(self, angle):
+        """角度 → 均等な位置 u (0〜1) (__call__ の逆)。"""
+        x = (angle % (2.0 * math.pi)) / (2.0 * math.pi)
+        if self.cdf is None:
+            return x
+        k = min(int(x * DENSITY_SAMPLES), DENSITY_SAMPLES - 1)
+        f = x * DENSITY_SAMPLES - k
+        return self.cdf[k] + (self.cdf[k + 1] - self.cdf[k]) * f
+
+    # grow_schedule 用: 「u × 2π」で表した位置 ⇔ 角度 (むら 0 なら同じ値をそのまま返す)
+    def angle(self, a):
+        return a if self.cdf is None else self(a / (2.0 * math.pi))
+
+    def spread(self, angle):
+        return angle if self.cdf is None else 2.0 * math.pi * self.unit_of(angle)
+
 
 def line_layout(count, aspect, seed, length_random, thickness_random, density_noise=0.0,
                 density_clumps=5):
@@ -193,7 +279,7 @@ def line_layout(count, aspect, seed, length_random, thickness_random, density_no
     warp = DensityWarp(seed, density_noise, density_clumps)
     lines = []
     for i in range(count):
-        angle = warp((i + rng.random()) / count)
+        angle = warp.angle(2.0 * math.pi * (i + rng.random()) / count)   # むら 0 なら今までと同じ式
         length = 1.0 - length_random * rng.random()
         thickness = 1.0 - thickness_random * rng.random()
         lines.append((angle, edge_distance(angle, aspect), length, thickness))
@@ -217,7 +303,7 @@ def _nearest_gap(sorted_angles, angle):
 
 def grow_schedule(seed, count, start, end, grow_frames, aspect, length_random,
                   min_move=MIN_MOVE_ANGLE, candidates=GROW_CANDIDATES, density_noise=0.0,
-                  density_clumps=5):
+                  density_clumps=5, density_period=0):
     """伸びて移動: 線ごとの [(開始フレーム, 角度, 端までの距離, 長さの倍率), ...] のリスト。
 
     均等に散らすため、全部の線をまとめて決める:
@@ -229,13 +315,19 @@ def grow_schedule(seed, count, start, end, grow_frames, aspect, length_random,
         (空いている所から優先的に出る。ランダムさは残る)
     最初の 1 回は start 以前に始まることがある (start の時点で伸びている途中から)。
     density_noise > 0 なら、場所選びは「均等な位置」(u × 2π) の上で行い、角度は DensityWarp で決める
-    (空いている所を探しても、まばらな所はまばらなまま)。
+    (空いている所を探しても、まばらな所はまばらなまま)。density_period > 0 なら、そのフレームの
+    ノイズを使う (密な所・まばらな所が period フレームごとに別の所へ移る)。
     """
     rng = random.Random("%s-grow" % seed)
-    warp = DensityWarp(seed, density_noise, density_clumps)
+    warps = {}
 
-    def angle_of(a):   # current / occupied (u × 2π) → 角度 (density_noise = 0 ならそのまま)
-        return a if warp.cdf is None else warp(a / (2.0 * math.pi))
+    def warp_at(t):
+        key = t if density_period > 0 else 0
+        w = warps.get(key)
+        if w is None:
+            w = warps[key] = DensityWarp(seed, density_noise, density_clumps, key, density_period)
+        return w
+
     s0 = int(math.floor(start))
     phases = [i % grow_frames for i in range(count)]
     rng.shuffle(phases)
@@ -243,35 +335,36 @@ def grow_schedule(seed, count, start, end, grow_frames, aspect, length_random,
     def length():
         return 1.0 - length_random * rng.random()
 
-    current = [2.0 * math.pi * (i + rng.random()) / count for i in range(count)]
-    schedules = [[(s0 - phases[i], angle_of(a), edge_distance(angle_of(a), aspect), length())]
+    w0 = warp_at(s0)
+    current = [w0.angle(2.0 * math.pi * (i + rng.random()) / count) for i in range(count)]   # 角度
+    schedules = [[(s0 - phases[i], a, edge_distance(a, aspect), length())]
                  for i, a in enumerate(current)]
     next_start = [s0 - phases[i] + grow_frames for i in range(count)]
-    occupied = sorted(current)
 
     t = min(next_start) if count else end + 1
     while t <= end:
         movers = [i for i in range(count) if next_start[i] == t]
         rng.shuffle(movers)
-        # 消えていく線 (今回移動するもの) は場所の取り合いから外す
+        if movers:
+            w = warp_at(t)
+            # 消えていく線 (今回移動するもの) は場所の取り合いから外す。空きは均等な位置 (u × 2π) で測る
+            moving = set(movers)
+            occupied = sorted(w.spread(current[j]) for j in range(count) if j not in moving)
         for i in movers:
-            occupied.remove(current[i])
-        for i in movers:
-            prev = current[i]
-            prev_angle = angle_of(prev)
+            prev_angle = current[i]
             best, best_gap = None, -1.0
             for _ in range(candidates):
                 a = 2.0 * math.pi * rng.random()
-                if angle_gap(angle_of(a), prev_angle) < min_move:
+                if angle_gap(w.angle(a), prev_angle) < min_move:
                     continue
                 gap = _nearest_gap(occupied, a)
                 if gap > best_gap:
                     best, best_gap = a, gap
             if best is None:  # 候補が全部近すぎた (ほぼ起きない): 反対側へ
-                best = (prev + math.pi) % (2.0 * math.pi)
-            current[i] = best
+                best = (w.spread(prev_angle) + math.pi) % (2.0 * math.pi)
             bisect.insort(occupied, best)
-            angle = angle_of(best)
+            angle = w.angle(best)
+            current[i] = angle
             schedules[i].append((t, angle, edge_distance(angle, aspect), length()))
             next_start[i] = t + grow_frames
         t += 1
@@ -328,6 +421,13 @@ class FocusLinesTool(BaseTool):
         Param("density_clumps", u"むらの数", 8, minimum=2, maximum=32,
               tooltip=u"一周の中の、密な所とまばらな所の数の目安。大きいほど細かいむら。\n"
                       u"むらの形は乱数シードで変わる"),
+        Param("density_period", u"むらが動く間隔 (フレーム)", 24, minimum=0, maximum=1000,
+              tooltip=u"伸びて移動の時: 密な所・まばらな所が、このフレーム数ごとに別の場所へなめらかに移る。\n"
+                      u"小さいほど速く動く。0 で動かない (静止・ちらつきの時は、むらの場所は動かない)"),
+        Param("density_show", u"むらを表示", False,
+              tooltip=u"中心の円のまわりに、むらの形を水色の線で出す (レンダリングには写らない)。\n"
+                      u"線が密な方向ほど外へ張り出す。伸びて移動では、むらが移るのに合わせて形が変わる。\n"
+                      u"形は作成・更新した時の「密度のむら」「むらの数」「むらが動く間隔」"),
         Param("seed", u"乱数シード", 1, minimum=0, maximum=99999,
               tooltip=u"変えると線の並びが変わる"),
         Param("motion", u"動き", MOTION_GROW, kind="choice",
@@ -606,7 +706,7 @@ if ({r}.dfx_tip_shape == 1) $k = clamp(0.01, 1, {r}.dfx_tip_width);
                      if motion == MOTION_FLICKER else [])
     schedules = (grow_schedule(v["seed"], v["count"], start, end, v["grow_frames"],
                                aspect, v["length_random"], density_noise=v["density_noise"],
-                               density_clumps=v["density_clumps"])
+                               density_clumps=v["density_clumps"], density_period=v["density_period"])
                  if motion == MOTION_GROW else None)
     groups = []
     for name in ("_lines", "_tails", "_tips"):
@@ -638,11 +738,84 @@ if ({r}.dfx_tip_shape == 1) $k = clamp(0.01, 1, {r}.dfx_tip_width);
     cmds.sets(parts, edit=True, forceElement=sg)
     for s in (src, tail_src, tip_src):
         cmds.setAttr(s + ".visibility", 0)
+    build_density_view(cmds, root, prefix, frame, focus, v, start, end, owned)
 
     owned = [n for n in owned if cmds.objExists(n)]
     mu.tag(*owned)
     mu.own(root, *owned)
     return lines
+
+
+def build_density_view(cmds, root, prefix, frame, focus, v, start, end, owned):
+    """むらの表示: 中心の円のまわりの閉じたカーブ (レンダリングに写らない。物の手前に描く)。
+
+    形は density_view_points と同じ式の MEL (乱数の山谷の高さは作成・更新の時に書き込む)。
+    表示・非表示はルートの「むらを表示」(dfx_density_show) につなぐ。
+    """
+    n = max(2, int(v["density_clumps"]))
+    v = dict(v, density_period=view_period(v))
+    pts = [(x, y, 0.0) for x, y in density_view_points(v["seed"], v["density_noise"], n, start,
+                                                         v["density_period"], (0.0, 0.0))]
+    curve = cmds.curve(degree=1, point=pts, name=prefix + "_densityView")
+    curve = cmds.ls(cmds.parent(curve, frame, relative=True)[0], long=True)[0]
+    shape = cmds.listRelatives(curve, shapes=True, fullPath=True)[0]
+    cmds.setAttr(shape + ".overrideEnabled", 1)
+    cmds.setAttr(shape + ".overrideRGBColors", 1)
+    cmds.setAttr(shape + ".overrideColorRGB", *DENSITY_VIEW_COLOR, type="double3")
+    cmds.setAttr(shape + ".lineWidth", 2.0)
+    cmds.setAttr(shape + ".alwaysDrawOnTop", 1)
+    cmds.addAttr(curve, longName=VIEW_ONLY_ATTR, attributeType="bool", defaultValue=True)
+    cmds.connectAttr("%s.dfx_density_show" % root, curve + ".visibility")
+    owned.append(curve)
+    owned.append(cmds.expression(
+        name=prefix + "_densityView", alwaysEvaluate=True, unitConversion="all",
+        string=_density_view_expression(prefix, _short(focus), _short(shape), v, n, start, end)))
+    return curve
+
+
+def _mel(x):
+    """MEL に書く小数 (指数表記にしない)。"""
+    return u"%.15f" % x
+
+
+def _density_view_expression(r, focus, shape, v, n, start, end):
+    """むらの表示の MEL (density_view_points と同じ計算)。"""
+    seed, period = v["seed"], int(v["density_period"])
+    gamma = DENSITY_CONTRAST * max(0.0, min(1.0, float(v["density_noise"])))
+    keys = density_key_range(period, start, end)
+    if keys is None:
+        table = _knot_set(seed, n)
+    else:
+        table = [h for k in range(keys[0], keys[1] + 1) for h in _knot_set(seed, n, k)]
+    code = [u"if ({r}.dfx_density_show) {{".format(r=r),
+            u"float $K[] = {%s};" % u", ".join(_mel(h) for h in table),
+            u"float $kn[]; int $j;"]
+    if keys is None:
+        code.append(u"for ($j = 0; $j < {n}; $j++) $kn[$j] = $K[$j];".format(n=n))
+    else:
+        last = keys[1] - keys[0]
+        code += [u"float $x = frame / {p}.0; int $k = floor($x); float $f = $x - $k;".format(p=period),
+                 u"$f = $f * $f * (3 - 2 * $f);",
+                 u"int $a = $k - ({k0}); int $b = $a + 1;".format(k0=keys[0]),
+                 u"if ($a < 0) $a = 0; if ($a > {m}) $a = {m}; if ($b < 0) $b = 0; if ($b > {m}) $b = {m};".format(m=last),
+                 u"for ($j = 0; $j < {n}; $j++) $kn[$j] = $K[$a * {n} + $j]"
+                 u" + ($K[$b * {n} + $j] - $K[$a * {n} + $j]) * $f;".format(n=n)]
+    code += [u"float $lo = $kn[0]; float $hi = $kn[0];",
+             u"for ($j = 1; $j < {n}; $j++) {{ $lo = min($lo, $kn[$j]); $hi = max($hi, $kn[$j]); }}".format(n=n),
+             u"for ($j = 0; $j < {n}; $j++) {{ if ($hi > $lo) $kn[$j] = ($kn[$j] - $lo) / ($hi - $lo);"
+             u" else $kn[$j] = 0.5; }}".format(n=n),
+             u"float $cx = {f}.translateX; float $cy = {f}.translateY; float $d;".format(f=focus)]
+    plan = _sample_plan(n, VIEW_SAMPLES)
+    for s in range(VIEW_SAMPLES + 1):
+        i, j, f = plan[s % VIEW_SAMPLES]
+        a = 2.0 * math.pi * (s % VIEW_SAMPLES) / VIEW_SAMPLES
+        code.append(u"$d = {rad} + {reach} * exp({g} * ($kn[{i}] + ($kn[{j}] - $kn[{i}]) * {f} - 1));"
+                    .format(rad=_mel(VIEW_RADIUS), reach=_mel(VIEW_REACH), g=_mel(gamma), i=i, j=j, f=_mel(f)))
+        code.append(u"{sh}.controlPoints[{s}].xValue = $cx + $d * {c}; "
+                    u"{sh}.controlPoints[{s}].yValue = $cy + $d * {sn};"
+                    .format(sh=shape, s=s, c=_mel(math.cos(a)), sn=_mel(math.sin(a))))
+    code.append(u"}")
+    return u"\n".join(code) + u"\n"
 
 
 def _frames(start, end, interval):

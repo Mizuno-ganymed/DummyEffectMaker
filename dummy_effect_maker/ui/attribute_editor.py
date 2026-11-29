@@ -7,6 +7,7 @@
     - 右の ◆ でキーを打つ / 消す (色: 赤 = このフレームにキー、桃 = キーあり、黄 = エクスプレッションなどで決まる)
     - 動かす物 (範囲の箱・出る場所・爆心など) とつながった物 (カメラ・風) は、ボタンで選べる
     - 上の「保存」「読み込み」で、パラメータをプリセット (.json) に保存・読み込みする (全部の種類で共通)
+    - 上の「削除」で、選んでいるエフェクトだけを削除する (確認してから。Ctrl+Z で戻せる)
 
 Maya とのやり取りは backend (tools/_attr_backend.py の MayaAttributeBackend) に任せる。
 """
@@ -32,13 +33,16 @@ class AttributeEditor(QtWidgets.QWidget):
 
     run_update(effect_type, root): 「更新」ボタンで呼ぶ。
     run_preset(action): 「保存」(action = "save") /「読み込み」("load") で呼ぶ (対象のルートは選択済み)。
+    run_delete(): 「削除」で呼ぶ (対象のルートは選択済み。確認は済んでいる)。
     """
 
-    def __init__(self, backend, run_update=None, run_preset=None, parent=None):
+    def __init__(self, backend, run_update=None, run_preset=None, run_delete=None, parent=None):
         super(AttributeEditor, self).__init__(parent)
         self.backend = backend
         self.run_update = run_update
         self.run_preset = run_preset
+        self.run_delete = run_delete
+        self.confirm = self._ask   # (見出し, 文) → True / False。テストで差し替える
         self.root = None
         self.effect_type = None
         self.spec = None
@@ -62,6 +66,13 @@ class AttributeEditor(QtWidgets.QWidget):
             u"同じ種類のエフェクトを複数選んでいれば、全部に読み込みます (ロック中は表示中の 1 つだけ)。\n"
             u"キーを打ってある項目は変えません")
         self.load_button.clicked.connect(self._on_load)
+        self.delete_button = QtWidgets.QPushButton(u"削除")
+        self.delete_button.setToolTip(
+            u"選んでいるエフェクトだけを削除します (ほかのエフェクトはそのまま。確認してから。Ctrl+Z で戻せます)。\n"
+            u"複数選んでいれば全部 (ロック中は表示中の 1 つだけ)。\n"
+            u"画ぶれ・手ブレはカメラを、着弾爆発は弾を元に戻してから消します")
+        self.delete_button.setStyleSheet("color: #e07070;")
+        self.delete_button.clicked.connect(self._on_delete)
         self.header = QtWidgets.QLabel()
         self.header.setWordWrap(True)
         font = self.header.font()
@@ -97,6 +108,7 @@ class AttributeEditor(QtWidgets.QWidget):
         top.addWidget(self.header, 1)
         top.addWidget(self.save_button)
         top.addWidget(self.load_button)
+        top.addWidget(self.delete_button)
         top.addWidget(self.lock_button)
         inner = QtWidgets.QVBoxLayout(self.panel)
         inner.setContentsMargins(6, 6, 6, 6)
@@ -404,6 +416,42 @@ class AttributeEditor(QtWidgets.QWidget):
         self._pending_rebuild = False
         self.update_button.setStyleSheet("")
         self.root = None   # 作り直した後は、もう一度読み直す
+        self.refresh()
+
+    # ------------------------------------------------------------ 削除
+    def delete_targets(self):
+        """削除する物: ロック中は表示中の 1 つ、そうでなければ選んでいるエフェクト全部 (種類は問わない)。"""
+        if self.root is None:
+            return []
+        if self.is_locked():
+            return [self.root]
+        roots = list(self.backend.selected_roots())
+        return roots if self.root in roots else [self.root]
+
+    def _ask(self, title, text):
+        box = QtWidgets.QMessageBox.question(self, title, text,
+                                             QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                                             QtWidgets.QMessageBox.No)
+        return box == QtWidgets.QMessageBox.Yes
+
+    def _on_delete(self):
+        if self.root is None or self.run_delete is None:
+            return
+        self.flush()
+        targets = self.delete_targets()
+        names = [self.backend.short(r) for r in targets]
+        text = u"次のエフェクトを削除します (Ctrl+Z で戻せます)。\n\n  " + u"\n  ".join(names)
+        users = [self.backend.short(u) for r in targets for u in self.backend.dependents(r) if u not in targets]
+        if users:
+            text += (u"\n\nこれを使っているエフェクトがあります (削除するとつながりが切れます):\n  "
+                     + u"\n  ".join(sorted(set(users))))
+        if not self.confirm(u"エフェクトを削除", text):
+            return
+        self.backend.select(targets)
+        if self.is_locked():
+            self.lock_button.setChecked(False)
+        self.run_delete()
+        self.root = None
         self.refresh()
 
     def _on_update(self):

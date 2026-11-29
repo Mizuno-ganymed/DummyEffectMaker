@@ -276,6 +276,13 @@ def cleanup_after_bake(cmds, mu, root):
         if deformed:
             cmds.bakePartialHistory(deformed, prePostDeformers=True)
 
+    # ビューポートで見るだけの物 (集中線のむらの表示など) は、動かしていたエクスプレッションと一緒に消す
+    view_only = [n for n in cmds.ls(owned, long=True, type="transform") or []
+                 if cmds.objExists(n) and cmds.attributeQuery("dfx_viewOnly", node=n, exists=True)]
+    if view_only:
+        cmds.delete(view_only)
+        removed += len(view_only)
+
     # ガイドのカーブがロケータに追従し続けないよう切り離す (形はそのまま)
     curves = cmds.listRelatives(root, allDescendents=True, type="nurbsCurve",
                                 fullPath=True) or []
@@ -288,7 +295,7 @@ def cleanup_after_bake(cmds, mu, root):
     rig = [n for n in rig if cmds.objExists(n)]
     if rig:
         cmds.delete(rig)
-        removed = len(rig)
+        removed += len(rig)
     for plug, value in frozen:
         if (cmds.objExists(plug) and not cmds.getAttr(plug, lock=True)
                 and not cmds.listConnections(plug, source=True, destination=False)):

@@ -189,9 +189,11 @@ def test_tools_are_grouped_into_tabs():
     menus = [(m, [t.label for t in ts]) for m, ts in registry.group_by_menu(tools)]
     assert menus == [(u"シーン", [u"ベイク", u"書き出し (Unreal 用)", u"ダミーエフェクトを全削除"])]
     assert u"ベイク" not in dict(tabs)[u"射撃"]
-    # パラメータの保存・読み込みは全部の種類で共通 (アトリビュートエディタのボタンから。タブ・メニューには出ない)
+    # パラメータの保存・読み込みと、選んだエフェクトだけの削除は全部の種類で共通
+    # (アトリビュートエディタのボタンから。タブ・メニューには出ない)
     hidden = [t for t in tools if t.hidden]
-    assert sorted(type(t).__name__ for t in hidden) == ["PresetLoadTool", "PresetSaveTool"]
+    assert sorted(type(t).__name__ for t in hidden) == ["DeleteSelectedEffectsTool", "PresetLoadTool",
+                                                         "PresetSaveTool"]
     assert not any(u"パラメータ" in label for _, labels in tabs + menus for label in labels)
     # 射撃タブ: 追尾弾・バルカン砲・エネルギー弾を項目 (グループ) に分ける
     assert dict(tabs)[u"射撃"] == [
@@ -352,6 +354,72 @@ def test_focus_lines_density_noise_thins_out_lines():
     for cycles in sched:
         for (_, a, _, _), (_, b, _, _) in zip(cycles, cycles[1:]):
             assert focus_lines.angle_gap(a, b) >= math.radians(30) - 1e-9
+
+
+def _densest_sector(sched, first, last, sectors=12):
+    c = _sector_counts([a for cycles in sched for t, a, _, _ in cycles if first <= t <= last], sectors)
+    return c.index(max(c)), c
+
+
+def test_focus_lines_density_moves_over_time():
+    aspect = 16.0 / 9.0
+    # むらが動く間隔: 0 なら動かない (同じノイズ)。> 0 なら間隔ごとに別のノイズへなめらかに移る
+    w0 = focus_lines.DensityWarp(5, 1.0, 8, 0, 24)
+    w_half = focus_lines.DensityWarp(5, 1.0, 8, 12, 24)
+    w1 = focus_lines.DensityWarp(5, 1.0, 8, 24, 24)
+    w_near = focus_lines.DensityWarp(5, 1.0, 8, 0.5, 24)
+    us = [k / 200.0 for k in range(200)]
+    diff = lambda a, b: max(focus_lines.angle_gap(a(u), b(u)) for u in us)  # noqa: E731
+    assert diff(w0, w1) > 0.3 and diff(w0, w_half) > 0.1
+    assert diff(w0, w_near) < diff(w0, w_half)                    # 少しの時間では少しだけ変わる
+    for w in (w0, w_half):
+        assert all(abs(w.unit_of(w(u)) - u) < 1e-9 for u in us[1:])   # 角度 ⇔ 均等な位置
+    still = focus_lines.grow_schedule(5, 80, 1, 240, 6, aspect, 0.5, density_noise=1.0, density_clumps=6)
+    moving = focus_lines.grow_schedule(5, 80, 1, 240, 6, aspect, 0.5, density_noise=1.0, density_clumps=6,
+                                       density_period=24)
+    # 動かない時は、最初と最後で一番密な所が同じ。動く時は時間で密な所が移る
+    s_first, s_last = _densest_sector(still, 1, 30)[0], _densest_sector(still, 210, 240)[0]
+    assert abs(s_first - s_last) % 12 in (0, 1, 11)
+    dens = [_densest_sector(moving, f, f + 12)[0] for f in range(1, 229, 24)]
+    assert len(set(dens)) >= 4, dens
+    # 移る途中でも、まばらな所はまばら・直前から 30° 以上離れる
+    for f in range(1, 229, 24):
+        c = _densest_sector(moving, f, f + 12)[1]
+        assert min(c) * 6 < max(c), (f, c)
+    for cycles in moving:
+        for (_, a, _, _), (_, b, _, _) in zip(cycles, cycles[1:]):
+            assert focus_lines.angle_gap(a, b) >= math.radians(30) - 1e-9
+    # むら 0 なら、動く間隔があっても今までと同じ並び
+    assert focus_lines.grow_schedule(3, 30, 1, 60, 6, aspect, 0.5) == \
+        focus_lines.grow_schedule(3, 30, 1, 60, 6, aspect, 0.5, density_period=24)
+
+
+def test_focus_lines_density_view_matches_the_lines():
+    aspect = 16.0 / 9.0
+    # むら 0 は円 (どの向きも同じ密度)。むらがあると、一番密な所 1・まばらな所は 0 に近い
+    flat = focus_lines.density_view(3, 0.0, 8, 10, 24)
+    assert len(flat) == focus_lines.VIEW_SAMPLES and all(abs(d - 1.0) < 1e-12 for d in flat)
+    dens = focus_lines.density_view(3, 1.0, 8, 10, 24)
+    assert abs(max(dens) - 1.0) < 1e-9 and min(dens) < 0.05
+    pts = focus_lines.density_view_points(3, 1.0, 8, 10, 24, (0.2, -0.1))
+    assert len(pts) == focus_lines.VIEW_SAMPLES + 1 and pts[0] == pts[-1]
+    radii = [math.hypot(x - 0.2, y + 0.1) for x, y in pts[:-1]]
+    assert all(focus_lines.VIEW_RADIUS - 1e-9 <= r <= focus_lines.VIEW_RADIUS + focus_lines.VIEW_REACH + 1e-9
+               for r in radii)
+    # 表示が張り出す向きに、伸びて移動の線が集まっている (そのフレームに出ている線)
+    sched = focus_lines.grow_schedule(3, 120, 1, 120, 6, aspect, 0.5, density_noise=0.8, density_clumps=6,
+                                      density_period=24)
+    for frame in (10, 40, 70, 100):
+        active = [next(c[1] for c in cycles if c[0] <= frame < c[0] + 6) for cycles in sched]
+        lines = _sector_counts(active, 12)
+        view = focus_lines.density_view(3, 0.8, 6, frame, 24, 12)
+        top = sorted(range(12), key=lambda k: -view[k])[:3]
+        low = sorted(range(12), key=lambda k: view[k])[:3]
+        assert sum(lines[k] for k in top) > 2 * sum(lines[k] for k in low), (frame, lines, view)
+    # 静止・ちらつきは、むらの場所が動かない (表示も動かさない)
+    assert focus_lines.view_period({"density_period": 24, "motion": focus_lines.MOTION_GROW}) == 24
+    assert focus_lines.view_period({"density_period": 24, "motion": focus_lines.MOTION_STATIC}) == 0
+    assert focus_lines.view_period({"density_period": 24, "motion": focus_lines.MOTION_FLICKER}) == 0
 
 
 def test_focus_lines_angle_gap():

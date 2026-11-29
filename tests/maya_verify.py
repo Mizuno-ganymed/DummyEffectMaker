@@ -52,11 +52,11 @@ def _fl_density():
     """集中線の密度のむら (既定値)。テストの期待値の並びも、ツールと同じむらで作る。"""
     from dummy_effect_maker.tools import focus_lines as _fl
     d = dict((p.name, p.default) for p in _fl.FocusLinesTool.params)
-    return (d["density_noise"], d["density_clumps"])
+    return (d["density_noise"], d["density_clumps"], d["density_period"])
 
 
-FL_DENSITY = _fl_density()
-FL_DENSITY_KW = dict(density_noise=FL_DENSITY[0], density_clumps=FL_DENSITY[1])
+FL_DENSITY = _fl_density()[:2]   # line_layout (静止・ちらつき) はむらの場所が動かない
+FL_DENSITY_KW = dict(zip(("density_noise", "density_clumps", "density_period"), _fl_density()))
 
 def pplug(plug):
     """パラメータのプラグ → 値を書く・キーを打つプラグ (割合は 0〜100 の dfx_<名前>_pct)。"""
@@ -1170,10 +1170,11 @@ def t16_focus_lines_grow():
     cam = cmds.ls("persp", long=True)[0]
     cmds.xform(cam, ws=True, t=(20, 10, 30), ro=(-15, 30, 0))
     cmds.select(cam)
-    root = run_tool(fl.FocusLinesTool, count=20, length=0.5, focus_radius=0.0)
+    # 均等に散らす仕組みを確かめるので、密度のむらは 0 (むらは t20 と単体テストで確かめる)
+    root = run_tool(fl.FocusLinesTool, count=20, length=0.5, focus_radius=0.0, density_noise=0.0)
     check("伸びて移動: 既定の動き", cmds.getAttr(root + ".dfx_motion", asString=True) == fl.MOTION_GROW)
     lines = lines_of(root)
-    schedules = fl.grow_schedule(1, 20, 1, 60, 6, aspect, 0.5, **FL_DENSITY_KW)
+    schedules = fl.grow_schedule(1, 20, 1, 60, 6, aspect, 0.5)
 
     def measure(line):
         at_edge, _, tip = line_points(cam, line)
@@ -1891,6 +1892,57 @@ def t20_focus_tail_and_round_tip():
     got = [cmds.getAttr(l + ".dfx_angle") for l in lines_of(root)]
     check("密度のむら 100: 線の角度が motion と同じ (本数 40 のまま)", len(got) == 40
           and all(abs(g - math.degrees(w[0])) < 1e-6 for g, w in zip(got, want)), str(got[:3]))
+
+    # むらの表示: 中心の円のまわりの水色のカーブ (density_view_points と同じ形)。既定は隠す
+    r = root.split("|")[-1]
+
+    def view_of():
+        return cmds.ls(r + "_densityView", long=True, type="transform")[0]
+
+    def view_points(view):
+        shape = cmds.listRelatives(view, shapes=True, fullPath=True)[0]
+        n = cmds.getAttr(shape + ".controlPoints", size=True)
+        return [cmds.getAttr("%s.controlPoints[%d]" % (shape, s))[0][:2] for s in range(n)]
+
+    def view_error(view, f, period, center):
+        cmds.currentTime(f)
+        v = mu.read_param_values(root, fl.stored_params())
+        want = fl.density_view_points(v["seed"], v["density_noise"], v["density_clumps"], f, period, center)
+        got = view_points(view)
+        return len(got) == len(want) and max(math.hypot(g[0] - w[0], g[1] - w[1]) for g, w in zip(got, want))
+
+    view = view_of()
+    shape = cmds.listRelatives(view, shapes=True, fullPath=True)[0]
+    check("むらの表示: 既定は隠す。レンダリングに写らない、物の手前に描くカーブ",
+          not cmds.getAttr(view + ".visibility") and cmds.nodeType(shape) == "nurbsCurve"
+          and cmds.getAttr(shape + ".alwaysDrawOnTop") and not cmds.getAttr(root + ".dfx_density_show"))
+    cmds.setAttr(root + ".dfx_density_show", 1)
+    focus = cmds.ls(r + "_focus", long=True)[0]
+    cmds.setAttr(focus + ".tx", 0.1)
+    cmds.setAttr(focus + ".ty", -0.05)
+    errs = [view_error(view, f, 0, (0.1, -0.05)) for f in (1, 15)]
+    check("むらの表示: 「むらを表示」で出る。静止では形が動かず、円の中心に付いてくる",
+          cmds.getAttr(view + ".visibility") and all(e is not False and e < 1e-6 for e in errs), str(errs))
+    # 伸びて移動 + むらが動く間隔 12: 形がフレームで変わり、線の並びと同じむら
+    setp(root + ".dfx_motion", 2)
+    setp(root + ".dfx_density_period", 12)
+    cmds.select(root)
+    run_tool(fl.FocusLinesUpdateTool)
+    view = view_of()
+    errs = [view_error(view, f, 12, (0.1, -0.05)) for f in (1, 7, 18, 29)]
+    cmds.currentTime(1)
+    first = view_points(view)
+    cmds.currentTime(18)
+    later = view_points(view)
+    moved = max(math.hypot(a[0] - b[0], a[1] - b[1]) for a, b in zip(first, later))
+    check("むらの表示: 伸びて移動では、むらが動く間隔に合わせて形が変わる (Python の計算と同じ)",
+          all(e is not False and e < 1e-6 for e in errs) and moved > 0.05 and cmds.getAttr(view + ".visibility"),
+          str((errs, moved)))
+    cmds.setAttr(root + ".dfx_density_show", 0)
+    check("むらの表示: 切ると消える (更新しなくてよい)", not cmds.getAttr(view + ".visibility"))
+    cmds.select(root)
+    run_tool(bake.BakeTool, range_mode=bake.RANGE_CUSTOM, start_frame=1, end_frame=12)
+    check("むらの表示: ベイクすると消える (見るだけの物)", mu.is_baked(root) and not cmds.objExists(view))
 
 
 @section
@@ -6308,6 +6360,105 @@ def t56_percent_params():
     win.deleteLater()
 
 
+@section
+def t57_delete_selected():
+    """アトリビュートエディタの「削除」: 選んでいるエフェクトだけを消す (確認・使っている物の表示・元に戻す・アンドゥ)。"""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from dummy_effect_maker.ui.qt import QtWidgets
+    from dummy_effect_maker.ui.main_window import MainWindow
+    from dummy_effect_maker.tools import camera_shake as cs, cleanup, focus_lines as fl, weather, wind
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    cam = _weather_scene()
+    cmds.select(cam)
+    rain = cmds.ls(run_tool(weather.RainTool, count=20), long=True)[0]
+    cmds.select(clear=True)
+    w = cmds.ls(run_tool(wind.WindTool, strength=0.2), long=True)[0]
+    cmds.select(cam)
+    lines = cmds.ls(run_tool(fl.FocusLinesTool, count=12), long=True)[0]
+    cam_matrix = cmds.getAttr(cam + ".worldMatrix[0]")
+    cmds.select(cam)
+    shake = cmds.ls(run_tool(cs.CameraShakeTool), long=True)[0]
+
+    def leftovers(root):
+        prefix = root.split("|")[-1]
+        return [n for n in cmds.ls(prefix + "*") or [] if n.split("|")[-1].startswith(prefix + "_")
+                or n.split("|")[-1] == prefix]
+
+    win = MainWindow(HOST)
+    win.show()
+    ed = win.attribute_editor
+    asked = []
+    answer = [False]
+
+    def confirm(title, text):
+        asked.append(text)
+        return answer[0]
+
+    ed.confirm = confirm
+    check(u"削除: エディタの上に「削除」ボタン", ed.delete_button.parent() is not None
+          and ed.delete_button.text() == u"削除")
+    cmds.select(lines)
+    ed.refresh()
+    ed.delete_button.click()
+    check(u"削除: 確認で「いいえ」なら何も消さない", cmds.objExists(lines) and len(asked) == 1
+          and lines.split("|")[-1] in asked[0])
+    answer[0] = True
+    n_tagged = len(mu.list_tagged())
+    ed.delete_button.click()
+    gone = not cmds.objExists(lines) and not leftovers(lines)
+    others = all(cmds.objExists(r) for r in (rain, w, shake))
+    check(u"削除: 選んだ集中線だけが消える (作った物も全部。ほかのエフェクトはそのまま)",
+          gone and others and len(mu.list_tagged()) < n_tagged and ed.root is None, str(leftovers(lines)[:5]))
+    cmds.undo()
+    check(u"削除: Ctrl+Z 1 回で戻る", cmds.objExists(lines) and cmds.objExists(lines.split("|")[-1] + "_lines"))
+
+    # 使われている物 (風 → 雨) を消す: 確認に使っている物が出る。雨はそのまま動く
+    cmds.select(w)
+    ed.refresh()
+    ed.delete_button.click()
+    check(u"削除: 使っているエフェクトを確認に出す (風を使う雨)", rain.split("|")[-1] in asked[-1]
+          and not cmds.objExists(w) and cmds.objExists(rain))
+    errors = []
+    try:
+        for f in (5, 12):
+            cmds.currentTime(f)
+            cmds.getAttr(rain + ".dfx_speed")
+            cmds.getAttr(rain.split("|")[-1] + "_drops.translate")
+    except Exception as e:   # noqa: BLE001
+        errors.append(str(e))
+    check(u"削除: 風を消しても雨は動く (風の影響が無くなるだけ)", not errors, str(errors))
+
+    # 画ぶれ: カメラを元に戻してから消す
+    cmds.currentTime(1)
+    cmds.select(shake)
+    ed.refresh()
+    ed.delete_button.click()
+    back = cmds.getAttr(cam + ".worldMatrix[0]")
+    check(u"削除: 画ぶれはカメラを元に戻して消す", not cmds.objExists(shake)
+          and max(abs(a - b) for a, b in zip(back, cam_matrix)) < 1e-6
+          and not cmds.listConnections(cam + ".rotateAxisX", source=True, destination=False))
+
+    # ロック中は表示中の 1 つだけ (選択がほかの物でも)
+    cmds.select(lines)
+    ed.refresh()
+    ed.lock_button.setChecked(True)
+    cmds.select(rain)
+    ed.refresh()
+    ed.delete_button.click()
+    check(u"削除: ロック中は表示している物だけ (選んでいる雨は残る)。ロックは外れる",
+          not cmds.objExists(lines) and cmds.objExists(rain) and not ed.is_locked())
+    # ツールだけでも使える (選択中のエフェクト。無ければエラー)
+    cmds.select(clear=True)
+    tool = [t for t in win.tools if isinstance(t, cleanup.DeleteSelectedEffectsTool)][0]
+    try:
+        execute(tool, CTX)
+        err = None
+    except ToolError as e:
+        err = e
+    check(u"削除: 何も選んでいなければエラー", err is not None)
+    win.close()
+
+
 SECTIONS = (t01_registry, t02_create_everything, t03_undo_redo, t04_options, t05_errors,
            t06_save_and_cleanup, t07_long_travel_visibility, t08_adjust,
            t09_stretch_and_migration, t10_presets, t11_bake, t12_settings_and_ui,
@@ -6324,7 +6475,8 @@ SECTIONS = (t01_registry, t02_create_everything, t03_undo_redo, t04_options, t05
            t39_weather_custom_texture, t40_explosion, t41_export_shot,
            t42_motion_matches_maya, t43_nuke, t44_lightning, t45_attribute_editor, t46_explosion_single,
            t47_discharge, t48_wisp, t49_cloth, t50_tunnel_lines, t51_electric, t52_presets_all_types, t53_leaves,
-           t54_foot_dust, t55_composition_guide, t56_percent_params)
+           t54_foot_dust, t55_composition_guide, t56_percent_params,
+           t57_delete_selected)
 for fn in SECTIONS:
     if not ONLY or any(fn.__name__.startswith(o) for o in ONLY):
         fn()

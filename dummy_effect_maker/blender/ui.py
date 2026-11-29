@@ -98,6 +98,8 @@ def _make_operator(tool):
             for p in tool.params:
                 setattr(self, p.name, _to_prop(p, tool.values[p.name]))
             return context.window_manager.invoke_props_dialog(self, width=420)
+        if getattr(tool, "confirm", False):   # 削除など: 確認してから
+            return context.window_manager.invoke_confirm(self, event)
         return self.execute(context)
 
     def execute(self, context):
@@ -166,6 +168,14 @@ class DFX_OT_set_choice(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def operator_for(class_name):
+    """ツールのクラス名 → オペレーターの bl_idname (無ければ None)。"""
+    for tool in _TOOLS:
+        if type(tool).__name__ == class_name:
+            return _OPERATORS.get(tool.tool_id())
+    return None
+
+
 class DFX_PT_selected(bpy.types.Panel):
     bl_label = u"選択したエフェクト"
     bl_space_type = "VIEW_3D"
@@ -184,7 +194,11 @@ class DFX_PT_selected(bpy.types.Panel):
         except KeyError:
             self.layout.label(text=root.name)
             return
-        self.layout.label(text=u"%s  (%s)" % (root.name, spec.label))
+        head = self.layout.row()
+        head.label(text=u"%s  (%s)" % (root.name, spec.label))
+        delete = operator_for("DeleteSelectedEffectsTool")
+        if delete:
+            head.operator(delete, text=u"削除", icon="TRASH")
         col = self.layout.column()
         for p in spec.params:
             key = rt.PARAM_PREFIX + p.name

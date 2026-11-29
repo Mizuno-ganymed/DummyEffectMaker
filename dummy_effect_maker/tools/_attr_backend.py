@@ -145,6 +145,11 @@ class MayaAttributeBackend(object):
                 out.append((u"%s: %s" % (names[attr], self.short(links[attr])), links[attr]))
         return out
 
+    def dependents(self, root):
+        """root を使っているほかのエフェクト (削除の確認に出す)。"""
+        from . import cleanup
+        return cleanup.dependents(self.cmds, self.mu, root)
+
     def select(self, nodes):
         self.cmds.select(nodes, replace=True)
 

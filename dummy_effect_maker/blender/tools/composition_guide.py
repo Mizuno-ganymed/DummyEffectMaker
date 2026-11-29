@@ -100,21 +100,7 @@ def guide_polylines(v, aspect):
             for _, line in cg.guide_lines(v, aspect)]
 
 
-def ribbons(polylines, half):
-    """折れ線を、太さ 2 × half の帯 (区間ごとに四角) にする。(頂点, 面)。"""
-    verts, faces = [], []
-    for line in polylines:
-        for (x0, y0), (x1, y1) in zip(line, line[1:]):
-            dx, dy = x1 - x0, y1 - y0
-            n = (dx * dx + dy * dy) ** 0.5
-            if n < 1e-12:
-                continue
-            nx, ny = -dy / n * half, dx / n * half
-            b = len(verts)
-            verts += [(x0 + nx, y0 + ny, 0.0), (x0 - nx, y0 - ny, 0.0),
-                      (x1 - nx, y1 - ny, 0.0), (x1 + nx, y1 + ny, 0.0)]
-            faces.append((b, b + 1, b + 2, b + 3))
-    return verts, faces
+ribbons = bfl.ribbons   # 折れ線 → 細い帯 (集中線のむらの表示と共通)
 
 
 def update(root, frame):

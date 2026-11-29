@@ -1634,6 +1634,54 @@ def b24_percent_params():
           and abs(rt.prop_at(root, "dfx_opacity", 1) - 0.5) < 1e-9)
 
 
+@section
+def b25_delete_selected():
+    """サイドバーの「削除」: 選んでいるエフェクトだけを消す (作った物ごと。手を加えた物は元に戻す)。"""
+    from dummy_effect_maker.blender.tools import camera_shake as bcs, cloth as bc, composition_guide as bcg
+    new_scene()
+    cam = scene_camera()
+    spot = bpy.data.objects.new("delSpot", None)
+    bpy.context.scene.collection.objects.link(spot)
+    select(spot)
+    op(bc.ClothTool, layers=2, divisions=8)
+    cloth = bpy.data.objects.get("dfx_cloth1")
+    select(cam)
+    op(bcg.CompositionGuideTool)
+    guide = bpy.data.objects.get("dfx_compGuide1")
+    delta = tuple(cam.delta_location), tuple(cam.delta_rotation_euler)
+    select(cam)
+    op(bcs.CameraShakeTool, strength_x=0.3, strength_y=0.2)
+    shake = [r for r in rt.effect_roots() if r[rt.TYPE_KEY] == "camera_shake"][0]
+    bpy.context.scene.frame_set(7)
+    tool = [t for t in ui._TOOLS if isinstance(t, bscene.DeleteSelectedEffectsTool)][0]
+    check(u"削除: 確認してから消すツール (サイドバーに出す)", tool.confirm and tool.hidden
+          and ui.operator_for("DeleteSelectedEffectsTool") is not None)
+    cloth_name = cloth.name
+    parts = [o.name for o in bpy.data.objects if o != cloth and rt.root_of(o) == cloth]
+    meshes = [m.name for m in bpy.data.meshes if m.get(rt.OWNER_KEY) == cloth]
+    select(bc.layer_objects(cloth)[0])   # 中の物を選んでもそのエフェクト
+    op(bscene.DeleteSelectedEffectsTool)
+    check(u"削除: 選んだ布だけが消える (作った物・メッシュも。ほかのエフェクトはそのまま)",
+          cloth_name not in bpy.data.objects and parts and not [n for n in parts if n in bpy.data.objects]
+          and not [n for n in meshes if n in bpy.data.meshes]
+          and guide.name in bpy.data.objects and shake.name in bpy.data.objects
+          and "delSpot" in bpy.data.objects, str(parts[:3]))
+    select(shake)
+    op(bscene.DeleteSelectedEffectsTool)
+    check(u"削除: 画ぶれはカメラを元に戻して消す",
+          not [r for r in rt.effect_roots() if r[rt.TYPE_KEY] == "camera_shake"]
+          and near(cam.delta_location, delta[0]) and near(cam.delta_rotation_euler, delta[1])
+          and "dfx_compGuide1" in bpy.data.objects)
+    select(cam)
+    bpy.context.view_layer.objects.active = cam
+    try:
+        res = op(bscene.DeleteSelectedEffectsTool)
+    except RuntimeError:   # バックグラウンドでは、エラーの報告が例外になる
+        res = {"CANCELLED"}
+    check(u"削除: エフェクトを選んでいなければ何も消さない (カメラだけ選択)",
+          res == {"CANCELLED"} and "dfx_compGuide1" in bpy.data.objects and "shotCam" in bpy.data.objects)
+
+
 def b05_delete_all():
     op(bscene.DeleteAllTool)
     check("全削除: ツールで作った物が全部消える (カメラは残る)",
@@ -1647,7 +1695,7 @@ for fn in (b01_register, b02_vulcan, b03_shockwave, b04_export, b05_delete_all, 
            b11_shakes, b12_export_more, b13_nuke, b14_lightning,
            b15_explosion_single, b16_discharge, b17_wisp,
            b18_cloth, b19_tunnel_lines, b20_electric, b21_leaves, b22_foot_dust,
-           b23_composition_guide, b24_percent_params):
+           b23_composition_guide, b24_percent_params, b25_delete_selected):
     fn()
 fails = [r for r in RESULTS if not r[1]]
 print("\nSUMMARY: %d passed, %d failed" % (len(RESULTS) - len(fails), len(fails)))

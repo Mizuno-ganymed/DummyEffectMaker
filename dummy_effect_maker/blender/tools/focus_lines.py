@@ -36,6 +36,8 @@ FOCUS_ROLE = "focus"
 PART_KEY = "dfx_part"
 FRAME_PART = "frame"
 LINES_PART = "lines"
+DENSITY_VIEW_PART = "densityView"
+VIEW_LINE_PIXELS = 2.0   # むらの表示の線の太さ (レンダリングの解像度のピクセル)
 # 中心の円・中央の四角の奥行き (Z) の大きさ (平らに見せる。Z の拡大縮小はロック)
 FLAT_Z = 0.01
 CIRCLE_SIDES = 32
@@ -327,13 +329,71 @@ def build(root, v):
     elif motion == mfl.MOTION_GROW:
         g = int(v["grow_frames"])
         sched = mfl.grow_schedule(v["seed"], count, start, end, g, aspect, v["length_random"],
-                                  density_noise=v["density_noise"], density_clumps=v["density_clumps"])
+                                  density_noise=v["density_noise"], density_clumps=v["density_clumps"],
+                                  density_period=v["density_period"])
         lines["dfx_grow_frames"] = g
         lines["dfx_grow_n"] = [len(c) for c in sched]
         lines["dfx_grow_t"] = [float(t) for c in sched for t, _, _, _ in c]
         lines["dfx_grow_a"] = [a for c in sched for _, a, _, _ in c]
         lines["dfx_grow_l"] = [l for c in sched for _, _, _, l in c]
+    build_density_view(root, frame, v)
     return lines
+
+
+def ribbons(polylines, half):
+    """折れ線を、太さ 2 × half の帯 (区間ごとに四角) にする。(頂点, 面)。"""
+    verts, faces = [], []
+    for line in polylines:
+        for (x0, y0), (x1, y1) in zip(line, line[1:]):
+            dx, dy = x1 - x0, y1 - y0
+            n = (dx * dx + dy * dy) ** 0.5
+            if n < 1e-12:
+                continue
+            nx, ny = -dy / n * half, dx / n * half
+            b = len(verts)
+            verts += [(x0 + nx, y0 + ny, 0.0), (x0 - nx, y0 - ny, 0.0),
+                      (x1 - nx, y1 - ny, 0.0), (x1 + nx, y1 + ny, 0.0)]
+            faces.append((b, b + 1, b + 2, b + 3))
+    return verts, faces
+
+
+def build_density_view(root, frame, v):
+    """むらの表示: 中心の円のまわりの閉じた線 (細い帯のメッシュ。レンダリングに写らない・手前に描く。
+    構図ガイドと同じ作り)。形は作成・更新した時の値 (dfx_density) と、毎フレームの円の中心で update が置く。"""
+    mesh = bpy.data.meshes.new(root.name + "_densityView")
+    mesh.materials.append(rt.flat_material(root.name + "_densityViewMat", mfl.DENSITY_VIEW_COLOR, 1.0, owner=root))
+    rt.own(root, mesh)
+    obj = bd.new_object(root, root.name + "_densityView", mesh, parent=frame)
+    obj[PART_KEY] = DENSITY_VIEW_PART
+    obj["dfx_density"] = [float(v["seed"]), float(v["density_noise"]), float(v["density_clumps"]),
+                          float(mfl.view_period(v))]
+    obj.hide_render = True
+    obj.show_in_front = True
+    obj.color = mfl.DENSITY_VIEW_COLOR + (1.0,)
+    if hasattr(obj, "visible_shadow"):
+        obj.visible_shadow = False
+    obj.hide_viewport = not v["density_show"]
+    return obj
+
+
+def update_density_view(root, frame, show):
+    obj = part(root, DENSITY_VIEW_PART)
+    if obj is None:
+        return
+    if obj.hide_viewport == bool(show):
+        obj.hide_viewport = not show
+    if not show:
+        return
+    seed, amount, clumps, period = list(obj["dfx_density"])
+    center, _ = focus_state(root, frame)
+    pts = mfl.density_view_points(int(seed), amount, int(clumps), frame, int(period), center)
+    # 太さ 2 ピクセル (1 ピクセル = 2 / 横の解像度)
+    half = VIEW_LINE_PIXELS / max(bpy.context.scene.render.resolution_x, 1)
+    verts, faces = ribbons([pts], half)
+    mesh = obj.data
+    mesh.clear_geometry()
+    mesh.from_pydata(verts, [], faces)
+    mesh.update()
 
 
 # ---------------------------------------------------------------- 毎フレーム
@@ -452,6 +512,7 @@ def update(root, frame):
     angles, lens, thick = line_values(lines, frame)
     shapes = line_shapes(v, render_aspect(), center, radius, angles, lens, thick)
     write_vertices(lines, line_vertices(v, shapes))
+    update_density_view(root, frame, v["density_show"])
 
 
 bd.register_builder(mfl.EFFECT_TYPE, mfl.stored_params, mfl.LIVE_PARAMS, build, update)

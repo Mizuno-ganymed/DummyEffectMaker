@@ -48,7 +48,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # 右側: 専用のアトリビュートエディタ (Maya の中だけ。選んだエフェクトのパラメータ)
         self.attribute_editor = AttributeEditor(self._attribute_backend(), run_update=self.run_update_for,
-                                                run_preset=self.run_preset_for, parent=self)
+                                                run_preset=self.run_preset_for,
+                                                run_delete=self.run_delete_selected, parent=self)
         self.side_splitter = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
         self.side_splitter.addWidget(splitter)
         self.side_splitter.addWidget(self.attribute_editor)
@@ -201,6 +202,15 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.run_tool(tool)
                 return True
         self.log(u"  ✖ %s が見つかりません" % name)
+        return False
+
+    def run_delete_selected(self):
+        """アトリビュートエディタの「削除」: 選んでいるエフェクトだけを削除する (対象は選択済み)。"""
+        for tool in self.tools:
+            if type(tool).__name__ == "DeleteSelectedEffectsTool" and tool.is_available(self.host.name):
+                self.run_tool(tool)
+                return True
+        self.log(u"  ✖ DeleteSelectedEffectsTool が見つかりません")
         return False
 
     def closeEvent(self, event):

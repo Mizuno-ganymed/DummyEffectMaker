@@ -374,7 +374,8 @@ def l03_focus_motion():
     v = rt.read_params(root, mfl.stored_params())
     layout = mfl.line_layout(12, aspect(), v["seed"], v["length_random"], v["thickness_random"], v["density_noise"], v["density_clumps"])
     thick = [l[3] for l in layout]
-    sched = mfl.grow_schedule(v["seed"], 12, 1, 60, 6, aspect(), v["length_random"], density_noise=v["density_noise"], density_clumps=v["density_clumps"])
+    sched = mfl.grow_schedule(v["seed"], 12, 1, 60, 6, aspect(), v["length_random"], density_noise=v["density_noise"], density_clumps=v["density_clumps"],
+                              density_period=v["density_period"])
     bad, state = [], {}
     for f in (1, 2, 4, 7, 12, 33, 60):
         goto(f)
@@ -573,6 +574,47 @@ def l06_settles():
 
 
 @section
+def l07_density_view():
+    """むらの表示: 中心の円のまわりの水色の線 (Maya 版と同じ density_view_points)。伸びて移動では形が動く。"""
+    new_scene()
+    cam = scene_camera()
+    select(cam)
+    op(bfl.FocusLinesTool, count=30, motion=mfl.MOTION_GROW, density_noise=0.8, density_period=12)
+    root = bpy.data.objects.get("dfx_focusLines1")
+    view = bfl.part(root, bfl.DENSITY_VIEW_PART)
+    check("むらの表示: 既定は隠す。レンダリングに写らず、手前に描く", view is not None and view.hide_viewport
+          and view.hide_render and view.show_in_front and not root["dfx_density_show"])
+    focus = rt.control(root, "focus")
+    focus.location.x, focus.location.y = 0.1, -0.05
+    root["dfx_density_show"] = True
+
+    def centerline(f):
+        goto(f)
+        rt.update_root(root)
+        co = [v.co for v in view.data.vertices]
+        return [((co[4 * k][0] + co[4 * k + 1][0]) / 2, (co[4 * k][1] + co[4 * k + 1][1]) / 2)
+                for k in range(len(co) // 4)]
+
+    v = rt.read_params(root, mfl.stored_params())
+    errs, shapes = [], {}
+    for f in (1, 7, 18, 29):
+        got = centerline(f)
+        want = mfl.density_view_points(v["seed"], v["density_noise"], v["density_clumps"], f, 12,
+                                       (0.1, -0.05))[:-1]
+        shapes[f] = got
+        errs.append(len(got) == len(want) and max(math.hypot(g[0] - w[0], g[1] - w[1])
+                                                 for g, w in zip(got, want)))
+    moved = max(math.hypot(a[0] - b[0], a[1] - b[1]) for a, b in zip(shapes[1], shapes[18]))
+    check("むらの表示: 出すと、円の中心のまわりに Maya 版と同じ形。形はフレームで変わる",
+          not view.hide_viewport and all(e is not False and e < 1e-6 for e in errs) and moved > 0.05,
+          str((errs, moved)))
+    root["dfx_density_show"] = False
+    goto(2)
+    rt.update_root(root)
+    check("むらの表示: 切ると隠れる", view.hide_viewport)
+
+
+@section
 def l05_delete_all():
     op(bfl.FocusLinesTool, count=5)
     op(bscene.DeleteAllTool)
@@ -584,7 +626,8 @@ def l05_delete_all():
     check("保存できる", os.path.isfile(os.path.join(TMP, "verify_lines.blend")))
 
 
-for fn in (l01_register, l02_focus_create, l03_focus_motion, l04_speed_lines, l06_settles, l05_delete_all):
+for fn in (l01_register, l02_focus_create, l03_focus_motion, l04_speed_lines, l06_settles, l07_density_view,
+           l05_delete_all):
     fn()
 fails = [r for r in RESULTS if not r[1]]
 print("\nSUMMARY: %d passed, %d failed" % (len(RESULTS) - len(fails), len(fails)))
