@@ -49,7 +49,29 @@ PARAM_PREFIX = "dfx_"
 REBUILD_SUFFIX = u" (更新)"
 
 
+PERCENT_SUFFIX = "_pct"
+
+
+def percent_attr(param):
+    """0〜1 の割合を 0〜100 で見せるアトリビュートの名前 (dfx_<名前>_pct)。
+
+    割合のパラメータは 2 つのアトリビュートを持つ:
+        dfx_<名前>_pct  0〜100。チャンネルボックス・アトリビュートエディタ・キーはこちら
+        dfx_<名前>      0〜1。_pct の 1/100 (unitConversion でつながる。隠してある)
+    エクスプレッションやシェーダーは今までどおり dfx_<名前> (0〜1) を読む。
+    _pct が無いルートは古い版で作った物 (dfx_<名前> を直接 0〜1 で使う)。
+    """
+    return PARAM_PREFIX + param.name + PERCENT_SUFFIX
+
+
+def _has_percent(node, param):
+    return param.percent and cmds.attributeQuery(percent_attr(param), node=node, exists=True)
+
+
 def param_plug(node, param):
+    """値を読み書き・キーを打つプラグ (割合は 0〜100 の方)。"""
+    if _has_percent(node, param):
+        return "%s.%s" % (node, percent_attr(param))
     return "%s.%s%s" % (node, PARAM_PREFIX, param.name)
 
 
@@ -83,6 +105,10 @@ def add_param_attrs(node, params, values, live_names):
                 _show_in_channel_box(plug + c, live)
             continue
 
+        if p.percent:
+            _add_percent_attrs(node, p, nice, value, live)
+            continue
+
         kw = {}
         if p.kind in ("int", "float"):
             kw["attributeType"] = "long" if p.kind == "int" else "double"
@@ -109,6 +135,24 @@ def add_param_attrs(node, params, values, live_names):
             _show_in_channel_box(plug, live)
 
 
+def _add_percent_attrs(node, p, nice, value, live):
+    """割合: 見せる dfx_<名前>_pct (0〜100) と、計算が読む dfx_<名前> (0〜1。_pct の 1/100)。"""
+    inner = PARAM_PREFIX + p.name
+    cmds.addAttr(node, longName=inner, niceName=nice + u" (0-1)", attributeType="double",
+                 minValue=p.minimum, maxValue=p.maximum)
+    shown = percent_attr(p)
+    if cmds.attributeQuery(shown, node=node, exists=True):   # 0〜1 の方だけ消えていた
+        cmds.deleteAttr(node, attribute=shown)
+    cmds.addAttr(node, longName=shown, niceName=nice, attributeType="double",
+                 minValue=p.display_minimum, maxValue=p.display_maximum)
+    cmds.setAttr("%s.%s" % (node, shown), p.to_display(value))
+    conv = cmds.createNode("unitConversion", name="%s_%s" % (node.split("|")[-1], shown))
+    cmds.setAttr(conv + ".conversionFactor", 1.0 / p.scale)
+    cmds.connectAttr("%s.%s" % (node, shown), conv + ".input")
+    cmds.connectAttr(conv + ".output", "%s.%s" % (node, inner))
+    _show_in_channel_box("%s.%s" % (node, shown), live)
+
+
 def _show_in_channel_box(plug, keyable):
     if keyable:
         cmds.setAttr(plug, keyable=True)
@@ -133,6 +177,8 @@ def read_param_values(node, params):
             value = cmds.getAttr(plug, asString=True)
         elif p.kind in ("str", "file"):
             value = cmds.getAttr(plug) or ""
+        elif _has_percent(node, p):
+            value = p.from_display(cmds.getAttr(plug))
         else:
             value = cmds.getAttr(plug)
         values[p.name] = p.coerce(value)
@@ -157,6 +203,8 @@ def write_param_values(node, params, values, skip=()):
             cmds.setAttr(plug, p.choices.index(value))
         elif p.kind in ("str", "file"):
             cmds.setAttr(plug, value, type="string")
+        elif _has_percent(node, p):
+            cmds.setAttr(plug, p.to_display(value))
         else:
             cmds.setAttr(plug, value)
 
@@ -231,7 +279,8 @@ def sync_param_attrs(node, params, values, live_names, keep=()):
     params に無くなった PARAM_PREFIX 付きアトリビュートは削除し (keep は残す)、
     足りないものは values の値で追加する。
     """
-    known = set(PARAM_PREFIX + p.name for p in params) | set(keep)
+    known = (set(PARAM_PREFIX + p.name for p in params) | set(keep)
+             | set(percent_attr(p) for p in params if p.percent))
     for attr in cmds.listAttr(node, userDefined=True) or []:
         if not attr.startswith(PARAM_PREFIX) or attr in known:
             continue

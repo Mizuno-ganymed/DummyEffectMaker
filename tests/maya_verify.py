@@ -47,6 +47,33 @@ RESULTS = []
 LOGS = []
 
 
+
+def _fl_density():
+    """集中線の密度のむら (既定値)。テストの期待値の並びも、ツールと同じむらで作る。"""
+    from dummy_effect_maker.tools import focus_lines as _fl
+    d = dict((p.name, p.default) for p in _fl.FocusLinesTool.params)
+    return (d["density_noise"], d["density_clumps"])
+
+
+FL_DENSITY = _fl_density()
+FL_DENSITY_KW = dict(density_noise=FL_DENSITY[0], density_clumps=FL_DENSITY[1])
+
+def pplug(plug):
+    """パラメータのプラグ → 値を書く・キーを打つプラグ (割合は 0〜100 の dfx_<名前>_pct)。"""
+    node, attr = plug.rsplit(".", 1)
+    if cmds.attributeQuery(attr + mu.PERCENT_SUFFIX, node=node, exists=True):
+        return plug + mu.PERCENT_SUFFIX
+    return plug
+
+
+def setp(plug, *args, **kw):
+    """パラメータに 0〜1 の値で書く (割合は 0〜100 の方に 100 倍で書く)。ほかは setAttr と同じ。"""
+    shown = pplug(plug) if len(args) == 1 and not kw else plug
+    if shown != plug:
+        return cmds.setAttr(shown, args[0] * 100.0)
+    return cmds.setAttr(plug, *args, **kw)
+
+
 def check(name, cond, detail=""):
     RESULTS.append((name, bool(cond), detail))
     print("[%s] %s %s" % ("PASS" if cond else "FAIL", name, detail))
@@ -359,7 +386,7 @@ def t08_adjust():
     cmds.setKeyframe(P + "radius", time=1, value=0.1); cmds.setKeyframe(P + "radius", time=20, value=1.0)
     cmds.currentTime(20)
     check("即反映: 半径にキー", near(cmds.getAttr(bl[0] + ".scale")[0], (1,) * 3))
-    cmds.cutKey(root, attribute="dfx_radius"); cmds.setAttr(P + "radius", 0.3)
+    cmds.cutKey(root, attribute="dfx_radius"); setp(P + "radius", 0.3)
 
     cmds.setAttr(P + "interval", 4); cmds.setAttr(P + "travel_frames", 20); cmds.setAttr(P + "path_type", 1)
     cmds.select(locs[1])  # 子のロケータを選んでも更新できる
@@ -412,7 +439,7 @@ def t08_adjust():
     check("ロケータを戻せば更新できる", len(bullets_of(root)) == 24)
 
     root2, _ = create()
-    cmds.setAttr(root + ".dfx_interval", 8); cmds.setAttr(root2 + ".dfx_interval", 16)
+    setp(root + ".dfx_interval", 8); setp(root2 + ".dfx_interval", 16)
     cmds.select([bullets_of(root)[0], root2])
     run_tool(homing.HomingUpdateTool)
     check("複数更新", (len(bullets_of(root)), len(bullets_of(root2))) == (6, 3))
@@ -479,8 +506,8 @@ def t10_presets():
         for name, value in (("interval", 4), ("travel_frames", 12), ("radius", 0.3), ("shape", 1),
                             ("stretch", 2.0), ("path_type", 1), ("subdivisions", 16),
                             ("use_instance", 0)):
-            cmds.setAttr("%s.dfx_%s" % (r1, name), value)
-        cmds.setAttr(r1 + ".dfx_color", 0, 0, 1, type="float3")
+            setp("%s.dfx_%s" % (r1, name), value)
+        setp(r1 + ".dfx_color", 0, 0, 1, type="float3")
         expected = mu.read_param_values(r1, params)
 
         # --- 保存
@@ -650,7 +677,7 @@ def t11_bake():
     check("ベイク: 効かないパラメータはロック", cmds.getAttr(root + ".dfx_radius", lock=True)
           and cmds.getAttr(root + ".dfx_interval", lock=True))
     check("ベイク: 色は変えられる", not cmds.getAttr(root + ".dfx_colorR", lock=True))
-    cmds.setAttr(root + ".dfx_color", 1, 0, 0, type="float3")
+    setp(root + ".dfx_color", 1, 0, 0, type="float3")
     check("ベイク後も色は反映", near(cmds.getAttr(root + "_mat.outColor")[0], (1, 0, 0)))
     cmds.setAttr(locs[2] + ".translate", 30, 0, 0, type="double3")
     check("ベイク後: ロケータを動かしても弾は動かない", near(pos(bl[0], 9), before[(bl[0].split("|")[-1], 9)][0]))
@@ -694,7 +721,7 @@ def t11_bake():
     cmds.undo()
     check("ベイクのアンドゥ: モーションパスが戻り、更新できる",
           len(cmds.ls(type="motionPath")) == 24 and not mu.is_baked(cmds.ls(root, long=True)[0]))
-    cmds.setAttr(root + ".dfx_interval", 4)
+    setp(root + ".dfx_interval", 4)
     run_tool(homing.HomingUpdateTool)
     check("ベイクのアンドゥ後: 更新できる", len(bullets_of(root)) == 12)
 
@@ -921,8 +948,8 @@ def t14_deceleration():
     nn = cmds.attributeQuery("dfx_speed_mode", node=rc, niceName=True)
     check("CB: 減速は (更新) 項目", nn.endswith(u"(更新)") and
           "dfx_min_speed" in (cmds.listAttr(rc, channelBox=True) or []), nn)
-    cmds.setAttr(rc + ".dfx_speed_mode", 2)
-    cmds.setAttr(rc + ".dfx_min_speed", 10)
+    setp(rc + ".dfx_speed_mode", 2)
+    setp(rc + ".dfx_min_speed", 10)
     cmds.select(rc)
     run_tool(homing.HomingUpdateTool)
     want = 10 * homing.travel_fraction(homing.SPEED_QUADRATIC, 0.1, 2 / 8.0)
@@ -1008,7 +1035,7 @@ def t15_focus_lines():
           and cmds.listConnections(root + ".dfx_camera", source=True) == ["persp"], full)
     lines = lines_of(root)
     check("集中線: 80 本", len(lines) == 80, str(len(lines)))
-    layout = fl.line_layout(80, aspect, 1, 0.5, 0.5)
+    layout = fl.line_layout(80, aspect, 1, 0.5, 0.5, *FL_DENSITY)
 
     def outside_frame(p):
         return abs(p[0]) >= 1 - 1e-6 or abs(p[1]) >= 1 / aspect - 1e-6
@@ -1039,20 +1066,20 @@ def t15_focus_lines():
     cmds.xform(cam, ws=True, t=(-50, 3, 7), ro=(10, -120, 5))
     shape = cmds.listRelatives(cam, shapes=True, fullPath=True)[0]
     cmds.setAttr(shape + ".focalLength", 85)
-    cmds.setAttr(root + ".dfx_distance", 5)
+    setp(root + ".dfx_distance", 5)
     after = [line_points(cam, l) for l in lines[:10]]
     moved = max(abs(a[0][i] - b[0][i]) + abs(a[2][i] - b[2][i]) for a, b in zip(before, after) for i in (0, 1))
     check("張り付き: カメラ移動・回転・焦点距離 85・距離 5 でも画面上で動かない", moved < 1e-5, "%.2e" % moved)
 
     # すぐ反映
-    cmds.setAttr(root + ".dfx_length", 0.8)
-    cmds.setAttr(root + ".dfx_thickness", 0.06)
+    setp(root + ".dfx_length", 0.8)
+    setp(root + ".dfx_thickness", 0.06)
     check_layout("即反映: 長さ 0.8・太さ 0.06", 0.8, 0.06, layout)
-    cmds.setAttr(root + ".dfx_length", 1.0)
+    setp(root + ".dfx_length", 1.0)
     check_layout("長さ 1: 先端がちょうど中心 (反対側へ突き抜けない)", 1.0, 0.06, layout)
-    cmds.setAttr(root + ".dfx_length", 0.8)
-    cmds.setAttr(root + ".dfx_color", 1, 0, 0, type="float3")
-    cmds.setAttr(root + ".dfx_opacity", 0.25)
+    setp(root + ".dfx_length", 0.8)
+    setp(root + ".dfx_color", 1, 0, 0, type="float3")
+    setp(root + ".dfx_opacity", 0.25)
     check("即反映: 色・不透明度 (色はそのまま)",
           near(cmds.getAttr(root + "_mat.outColor")[0], (1, 0, 0))
           and near(cmds.getAttr(root + "_mat.outTransparency")[0], (0.75,) * 3))
@@ -1062,13 +1089,13 @@ def t15_focus_lines():
           and cmds.attributeQuery("dfx_count", node=root, niceName=True).endswith(u"(更新)"))
 
     # 更新
-    cmds.setAttr(root + ".dfx_count", 30)
-    cmds.setAttr(root + ".dfx_seed", 9)
-    cmds.setAttr(root + ".dfx_length_random", 0.0)
+    setp(root + ".dfx_count", 30)
+    setp(root + ".dfx_seed", 9)
+    setp(root + ".dfx_length_random", 0.0)
     cmds.select(lines[3])
     run_tool(fl.FocusLinesUpdateTool)
     check("更新: 30 本", len(lines_of(root)) == 30)
-    check_layout("更新: 新しい並びで画面の端から", 0.8, 0.06, fl.line_layout(30, aspect, 9, 0.0, 0.5))
+    check_layout("更新: 新しい並びで画面の端から", 0.8, 0.06, fl.line_layout(30, aspect, 9, 0.0, 0.5, *FL_DENSITY))
     check("更新: 色・不透明度は保持", near(cmds.getAttr(root + "_mat.outColor")[0], (1, 0, 0))
           and near(cmds.getAttr(root + "_mat.outTransparency")[0], (0.75,) * 3))
     n1 = len(cmds.ls())
@@ -1077,8 +1104,8 @@ def t15_focus_lines():
 
     # ちらつき
     cmds.playbackOptions(minTime=1, maxTime=24)
-    cmds.setAttr(root + ".dfx_flicker_interval", 2); cmds.setAttr(root + ".dfx_motion", 1)  # ちらつき
-    cmds.setAttr(root + ".dfx_length_random", 0.6)
+    setp(root + ".dfx_flicker_interval", 2); setp(root + ".dfx_motion", 1)  # ちらつき
+    setp(root + ".dfx_length_random", 0.6)
     run_tool(fl.FocusLinesUpdateTool)
     l0 = lines_of(root)[0]
     keys = cmds.keyframe(l0 + ".dfx_len", query=True, timeChange=True)
@@ -1146,7 +1173,7 @@ def t16_focus_lines_grow():
     root = run_tool(fl.FocusLinesTool, count=20, length=0.5, focus_radius=0.0)
     check("伸びて移動: 既定の動き", cmds.getAttr(root + ".dfx_motion", asString=True) == fl.MOTION_GROW)
     lines = lines_of(root)
-    schedules = fl.grow_schedule(1, 20, 1, 60, 6, aspect, 0.5)
+    schedules = fl.grow_schedule(1, 20, 1, 60, 6, aspect, 0.5, **FL_DENSITY_KW)
 
     def measure(line):
         at_edge, _, tip = line_points(cam, line)
@@ -1186,12 +1213,12 @@ def t16_focus_lines_grow():
           sum(gaps) / 60 < 2.6 and max(gaps) < 5, "平均 %.2f / 最悪 %.2f" % (sum(gaps) / 60, max(gaps)))
 
     # 長さはすぐ反映 (伸びきった時の長さが変わる)
-    cmds.setAttr(root + ".dfx_length", 1.0)
+    setp(root + ".dfx_length", 1.0)
     i, (t, angle, edge, lf) = 0, [c for c in schedules[0] if c[0] >= 1][0]
     pos(lines[0], t + 5)
     r_edge, r_tip, _ = measure(lines[0])
     check("伸びて移動: 線の長さ 1 で伸びきると 端×(1-倍率)", abs(r_tip - edge * (1 - lf)) < 1e-4)
-    cmds.setAttr(root + ".dfx_length", 0.5)
+    setp(root + ".dfx_length", 0.5)
 
     # ベイクしても同じ
     snap = {}
@@ -1209,14 +1236,14 @@ def t16_focus_lines_grow():
     cmds.undo()
 
     # 伸びるフレーム数を変えて更新
-    cmds.setAttr(root + ".dfx_grow_frames", 10)
+    setp(root + ".dfx_grow_frames", 10)
     cmds.select(root)
     run_tool(fl.FocusLinesUpdateTool)
     l0 = lines_of(root)[0]
     keys = cmds.keyframe(l0 + ".dfx_angle", query=True, timeChange=True)
     check("更新: 伸びるフレーム数 10 で 10 フレームごとに移動",
           all(b - a == 10 for a, b in zip(keys, keys[1:])) and len(keys) >= 6, str(keys))
-    cmds.setAttr(root + ".dfx_motion", 0)  # 静止
+    setp(root + ".dfx_motion", 0)  # 静止
     run_tool(fl.FocusLinesUpdateTool)
     check("更新: 静止にするとキーなし", not cmds.keyframe(lines_of(root)[0] + ".dfx_angle", query=True))
 
@@ -1272,13 +1299,13 @@ def t17_energy_ball():
                     bad.append((i, f, got_p, want_p, got_s, want_s, got_v))
         check(name, not bad, str(bad[:2]))
 
-    cmds.setAttr(root + ".dfx_jitter", 0)
+    setp(root + ".dfx_jitter", 0)
     check_path("動き (ジッター 0): 出現 → 待機 → 加速して目標へ → 着弾後に消える (全球・0〜45 フレーム)")
     b0 = ball_of(ps[0][0])
     check("出現: 最初はスケール 0", cmds.getAttr(b0 + ".scaleX", time=1) == 0.0)
 
     # ジッター
-    cmds.setAttr(root + ".dfx_jitter", 0.15)
+    setp(root + ".dfx_jitter", 0.15)
     offs = []
     for f in range(8, 17):  # 待機中 (発射位置 (-2,0,0))
         p = pos(b0, f)
@@ -1291,32 +1318,32 @@ def t17_energy_ball():
     o1 = [tuple(pos(b1, f)[k] - [0, 0, 0][k] for k in range(3)) for f in range(12, 15)]
     o0 = [tuple(pos(b0, f)[k] - [-2, 0, 0][k] for k in range(3)) for f in range(12, 15)]
     check("ジッター: 球ごとにぶれ方が違う", any(dist(a, b) > 1e-3 for a, b in zip(o0, o1)))
-    cmds.setAttr(root + ".dfx_jitter_speed", 0)
+    setp(root + ".dfx_jitter_speed", 0)
     still = [pos(b0, f) for f in (9, 10, 11)]
     check("ジッターの速さ 0: ぶれが止まる", dist(still[0], still[1]) < 1e-6 and dist(still[1], still[2]) < 1e-6)
-    cmds.setAttr(root + ".dfx_jitter_speed", 2.7)
+    setp(root + ".dfx_jitter_speed", 2.7)
 
     # ロケータ・タイミング・パラメータを変える (すぐ反映)
-    cmds.setAttr(root + ".dfx_jitter", 0)
+    setp(root + ".dfx_jitter", 0)
     s0, t0_ = ps[0]
     cmds.xform(s0, ws=True, t=(3, 4, -5), ro=(0, 45, 30))
     cmds.xform(t0_, ws=True, t=(-6, 2, 12))
-    cmds.setAttr(ps[1][0] + ".dfx_fly_start", 25)
-    cmds.setAttr(ps[1][0] + ".dfx_fly_end", 40)
+    setp(ps[1][0] + ".dfx_fly_start", 25)
+    setp(ps[1][0] + ".dfx_fly_end", 40)
     check_path("即反映: ロケータ移動・回転、球 2 のタイミング変更")
     check("即反映: 球 1 は動かした目標へ着弾", near(pos(b0, 29), (-6, 2, 12), 1e-4), str(pos(b0, 29)))
-    cmds.setAttr(root + ".dfx_fly_ease", 1)
-    cmds.setAttr(root + ".dfx_after_hit", 1)
+    setp(root + ".dfx_fly_ease", 1)
+    setp(root + ".dfx_after_hit", 1)
     check_path("即反映: 等速・着弾後も残る", ease=eb.EASE_LINEAR, stay=True)
-    cmds.setAttr(root + ".dfx_radius", 1.2)
-    cmds.setAttr(root + ".dfx_color", 1, 0.3, 0, type="float3")
+    setp(root + ".dfx_radius", 1.2)
+    setp(root + ".dfx_color", 1, 0.3, 0, type="float3")
     check("即反映: 半径・色", abs(cmds.getAttr(b0 + ".scaleX", time=30) - 1.2) < 1e-6
           and near(cmds.getAttr(root + "_mat.outColor")[0], (1, 0.3, 0)))
-    cmds.setAttr(root + ".dfx_fly_ease", 0); cmds.setAttr(root + ".dfx_after_hit", 0)
-    cmds.setAttr(root + ".dfx_radius", 0.5)
+    setp(root + ".dfx_fly_ease", 0); setp(root + ".dfx_after_hit", 0)
+    setp(root + ".dfx_radius", 0.5)
 
     # 更新: 個数を増やす / 減らす
-    cmds.setAttr(root + ".dfx_count", 5)
+    setp(root + ".dfx_count", 5)
     cmds.select(b0)
     run_tool(eb.EnergyBallUpdateTool)
     ps = pairs()
@@ -1330,7 +1357,7 @@ def t17_energy_ball():
     n1 = len(cmds.ls())
     run_tool(eb.EnergyBallUpdateTool)
     check("更新: 繰り返してもノード数一定", n1 == len(cmds.ls()))
-    cmds.setAttr(root + ".dfx_count", 2)
+    setp(root + ".dfx_count", 2)
     run_tool(eb.EnergyBallUpdateTool)
     check("更新: 2 組に減る (後ろから削除)", len(pairs()) == 2 and not cmds.objExists(root + "_start_03")
           and not cmds.objExists(root + "_target_05"))
@@ -1338,7 +1365,7 @@ def t17_energy_ball():
     check("更新: タイミングを全部の球に適用", cmds.getAttr(pairs()[1][0] + ".dfx_fly_start") == 21.0)
 
     # ベイク
-    cmds.setAttr(root + ".dfx_jitter", 0.15)
+    setp(root + ".dfx_jitter", 0.15)
     bl = [ball_of(s) for s, _ in pairs()]
     frames = [0, 1, 3, 7, 12, 18, 23, 29, 30, 34, 40]
     snap = sample(bl, frames)
@@ -1446,22 +1473,22 @@ def t18_vulcan():
     cmds.delete(h_root)
 
     # ルートのパラメータはすぐ反映
-    cmds.setAttr(root + ".dfx_travel_frames", 10)
+    setp(root + ".dfx_travel_frames", 10)
     check("即反映: 着弾までのフレーム数", near(pos(bl[0], 6), vu.bullet_position(
         (0, 0, 0), (11, -2, 0), 6, 1, 10)) and vis(bl[0], 11) and not vis(bl[0], 12))
-    cmds.setAttr(root + ".dfx_speed_mode", 1)
-    cmds.setAttr(root + ".dfx_min_speed", 30)
+    setp(root + ".dfx_speed_mode", 1)
+    setp(root + ".dfx_min_speed", 30)
     check("即反映: 減速 (リニア 30%)", near(pos(bl[0], 6), vu.bullet_position(
         (0, 0, 0), (11, -2, 0), 6, 1, 10, vu.SPEED_LINEAR, 0.3)))
-    cmds.setAttr(root + ".dfx_speed_mode", 2)
+    setp(root + ".dfx_speed_mode", 2)
     check("即反映: 減速 (2乗 30%)", near(pos(bl[0], 4), vu.bullet_position(
         (0, 0, 0), (11, -2, 0), 4, 1, 10, vu.SPEED_QUADRATIC, 0.3)))
-    cmds.setAttr(root + ".dfx_speed_mode", 0)
-    cmds.setAttr(root + ".dfx_travel_frames", 6)
-    cmds.setAttr(root + ".dfx_radius", 0.2)
-    cmds.setAttr(root + ".dfx_shape", 0)
+    setp(root + ".dfx_speed_mode", 0)
+    setp(root + ".dfx_travel_frames", 6)
+    setp(root + ".dfx_radius", 0.2)
+    setp(root + ".dfx_shape", 0)
     check("即反映: 半径・形", near(cmds.getAttr(bl[0] + ".scale")[0], (0.2, 0.2, 0.2)))
-    cmds.setAttr(root + ".dfx_color", 0, 1, 0, type="float3")
+    setp(root + ".dfx_color", 0, 1, 0, type="float3")
     check("即反映: 色", near(cmds.getAttr(root + "_mat.outColor")[0], (0, 1, 0)))
 
     # 名前変更・別の親の下へ移動しても動く
@@ -1478,7 +1505,7 @@ def t18_vulcan():
     tgt = cmds.ls(new_tgt, long=True)[0]
 
     # 更新
-    cmds.setAttr(root + ".dfx_interval", 2)
+    setp(root + ".dfx_interval", 2)
     cmds.select(root)
     run_tool(vu.VulcanUpdateTool)
     bl = bullets_of(root)
@@ -1587,7 +1614,7 @@ def t19_focus_circle():
           and cmds.getAttr(root + ".dfx_length") == 1.0)
     check("円: Z 移動・回転はロック", all(cmds.getAttr(focus + "." + a, lock=True)
                                      for a in ("tz", "rx", "ry", "rz", "sz")))
-    layout = fl.line_layout(80, aspect, 1, 0.5, 0.5)
+    layout = fl.line_layout(80, aspect, 1, 0.5, 0.5, *FL_DENSITY)
 
     def check_lines(name, center, radius, length=1.0, layout=layout, lengths=None):
         """各線の画面の端の位置と先端が line_geometry どおりで、先端が円の中に入らない。"""
@@ -1609,11 +1636,11 @@ def t19_focus_circle():
     check_lines("既定: 線は円 (半径 0.3) の縁まで、円の中には入らない", (0, 0), (0.3, 0.3))
     l3 = lines_of(root)[3]
     keep = cmds.getAttr(l3 + ".dfx_len")
-    cmds.setAttr(l3 + ".dfx_len", 1.0)
+    setp(l3 + ".dfx_len", 1.0)
     tip = line_points(cam, l3)[2]
     check("長さの倍率 1 の線は円の縁にちょうど届く", abs(math.hypot(tip[0], tip[1]) - 0.3) < 1e-4,
           str(math.hypot(tip[0], tip[1])))
-    cmds.setAttr(l3 + ".dfx_len", keep)
+    setp(l3 + ".dfx_len", keep)
 
     # 円を動かす・楕円にする
     cmds.setAttr(focus + ".tx", 0.4)
@@ -1621,9 +1648,9 @@ def t19_focus_circle():
     cmds.setAttr(focus + ".scaleX", 0.2)
     cmds.setAttr(focus + ".scaleY", 0.1)
     check_lines("円を (0.4, -0.1) に動かし楕円 (0.2 x 0.1) に: 線がそこへ向かう", (0.4, -0.1), (0.2, 0.1))
-    cmds.setAttr(root + ".dfx_length", 0.5)
+    setp(root + ".dfx_length", 0.5)
     check_lines("線の長さ 0.5: 端〜円の縁の半分", (0.4, -0.1), (0.2, 0.1), 0.5)
-    cmds.setAttr(root + ".dfx_length", 1.0)
+    setp(root + ".dfx_length", 1.0)
 
     # 円のアニメーション
     for t, x, y, s in ((1, -0.5, 0.0, 0.1), (11, 0.5, 0.2, 0.4)):
@@ -1644,7 +1671,7 @@ def t19_focus_circle():
     check_lines("円の名前を変えても動く", (0.5, 0.2), (0.4, 0.4))
 
     # 更新: 円は位置・大きさ・キーごと残る
-    cmds.setAttr(root + ".dfx_count", 30)
+    setp(root + ".dfx_count", 30)
     cmds.select(root)
     run_tool(fl.FocusLinesUpdateTool)
     focus = cmds.ls("myFocus", long=True)
@@ -1655,17 +1682,17 @@ def t19_focus_circle():
     pos(lines_of(root)[0], 6)
     check_lines("更新後も円に向かう (30 本)", (cmds.getAttr(focus + ".tx"), cmds.getAttr(focus + ".ty")),
                 (cmds.getAttr(focus + ".sx"), cmds.getAttr(focus + ".sy")),
-                layout=fl.line_layout(30, aspect, 1, 0.5, 0.5))
+                layout=fl.line_layout(30, aspect, 1, 0.5, 0.5, *FL_DENSITY))
     n1 = len(cmds.ls())
     run_tool(fl.FocusLinesUpdateTool)
     check("更新: 繰り返してもノード数一定", n1 == len(cmds.ls()))
 
     # 伸びて移動 + 円のアニメーション
     cmds.playbackOptions(minTime=1, maxTime=30)
-    cmds.setAttr(root + ".dfx_motion", 2)
-    cmds.setAttr(root + ".dfx_count", 20)
+    setp(root + ".dfx_motion", 2)
+    setp(root + ".dfx_count", 20)
     run_tool(fl.FocusLinesUpdateTool)
-    schedules = fl.grow_schedule(1, 20, 1, 30, 6, aspect, 0.5)
+    schedules = fl.grow_schedule(1, 20, 1, 30, 6, aspect, 0.5, **FL_DENSITY_KW)
     for f in (1, 3, 6, 9, 14):
         pos(lines_of(root)[0], f)
         cur = [[c for c in cycles if c[0] <= f < c[0] + 6][0] for cycles in schedules]
@@ -1763,23 +1790,23 @@ def t20_focus_tail_and_round_tip():
           and abs(math.hypot(tv[0][0] - tv[1][0], tv[0][1] - tv[1][1])
                   - math.hypot(e1[0] - e2[0], e1[1] - e2[1])) < 1e-4
           and math.hypot(far_mid[0], far_mid[1]) > math.hypot(at_edge[0], at_edge[1]))
-    cmds.setAttr(root + ".dfx_overscan", 1.5)
+    setp(root + ".dfx_overscan", 1.5)
     tv = mesh_points(cam, part_of(l0, "tail"), 4)
     far_mid = ((tv[2][0] + tv[3][0]) / 2, (tv[2][1] + tv[3][1]) / 2)
     check("即反映: 画面の外への延長 1.5",
           abs(math.hypot(far_mid[0] - at_edge[0], far_mid[1] - at_edge[1]) - 1.5) < 1e-4)
 
     # 丸い先端
-    cmds.setAttr(root + ".dfx_motion", 0)  # 静止
+    setp(root + ".dfx_motion", 0)  # 静止
     run_tool(fl.FocusLinesUpdateTool)
     lines = lines_of(root)
-    layout = fl.line_layout(40, aspect, 1, 0.5, 0.5)
+    layout = fl.line_layout(40, aspect, 1, 0.5, 0.5, *FL_DENSITY)
     tips_hidden = all(not cmds.getAttr(part_of(l, "tip") + ".visibility") for l in lines)
     check("とがる: 丸い先端は非表示、本体の先端は点", tips_hidden and all(
         math.hypot(*[a - b for a, b in zip(*mesh_points(cam, l, 4)[1:3])][:2]) < 1e-6 for l in lines[:5]))
-    cmds.setAttr(root + ".dfx_thickness", 0.06)
-    cmds.setAttr(root + ".dfx_tip_shape", 1)
-    cmds.setAttr(root + ".dfx_tip_width", 0.5)
+    setp(root + ".dfx_thickness", 0.06)
+    setp(root + ".dfx_tip_shape", 1)
+    setp(root + ".dfx_tip_width", 0.5)
 
     def check_round(name, tip_width):
         bad = []
@@ -1804,15 +1831,15 @@ def t20_focus_tail_and_round_tip():
         check(name, not bad, str(bad[:2]))
 
     check_round("丸い: 先端は円 (潰れない)。太さ = 先端の太さ、線の先は元の長さでちょうど終わる", 0.5)
-    cmds.setAttr(root + ".dfx_tip_width", 1.0)
+    setp(root + ".dfx_tip_width", 1.0)
     check_round("即反映: 先端の太さ 1 (同じ太さのまま丸く終わる)", 1.0)
     p = mesh_points(cam, lines_of(root)[0], 4)
     check("先端の太さ 1: 本体は平行 (長方形)", abs(math.hypot(p[0][0] - p[3][0], p[0][1] - p[3][1])
                                        - math.hypot(p[1][0] - p[2][0], p[1][1] - p[2][1])) < 1e-6)
-    cmds.setAttr(root + ".dfx_tip_width", 0.5)
+    setp(root + ".dfx_tip_width", 0.5)
 
     # 短い線: 先端の円が線の長さより大きくならない
-    cmds.setAttr(root + ".dfx_length", 0.01)
+    setp(root + ".dfx_length", 0.01)
     bad = []
     for line, (angle, _, lf, tf) in zip(lines_of(root), layout):
         edge_pt, want_tip = fl.line_geometry(angle, aspect, (0, 0), (0.3, 0.3), 0.01 * lf)
@@ -1823,11 +1850,11 @@ def t20_focus_tail_and_round_tip():
         if abs(r - min(total, 0.5 * 0.06 * tf)) > 1e-4:
             bad.append((line.split("|")[-1], r, total))
     check("短い線: 先端の円は線の長さまでに縮む", not bad, str(bad[:2]))
-    cmds.setAttr(root + ".dfx_length", 1.0)
+    setp(root + ".dfx_length", 1.0)
 
     # ベイク (丸い先端と延長も)
     cmds.playbackOptions(minTime=1, maxTime=12)
-    cmds.setAttr(root + ".dfx_motion", 2)
+    setp(root + ".dfx_motion", 2)
     run_tool(fl.FocusLinesUpdateTool)
     parts = [n for l in lines_of(root) for n in (l, part_of(l, "tail"), part_of(l, "tip"))]
     frames = [1, 3, 6, 9]
@@ -1842,13 +1869,28 @@ def t20_focus_tail_and_round_tip():
     cmds.undo()
 
     # 古い集中線 (このパラメータが無い) も更新で使えるようになる
-    for a in ("dfx_tip_shape", "dfx_tip_width", "dfx_overscan"):
+    for a in ("dfx_tip_shape", "dfx_tip_width_pct", "dfx_tip_width", "dfx_overscan",
+              "dfx_density_noise_pct", "dfx_density_noise", "dfx_density_clumps"):
         cmds.deleteAttr(root, attribute=a)
+    setp(root + ".dfx_motion", 0)  # 静止 (線の角度がフレームで変わらない)
     cmds.select(root)
     run_tool(fl.FocusLinesUpdateTool)
     check("古い集中線: 更新で先端の形・延長が追加される",
           cmds.getAttr(root + ".dfx_tip_shape") == 0 and cmds.getAttr(root + ".dfx_overscan") == 0.5
           and len(lines_of(root)) == 40)
+    old = fl.line_layout(40, aspect, 1, 0.5, 0.5, 0.0, 8)
+    got = [cmds.getAttr(l + ".dfx_angle") for l in lines_of(root)]
+    check("古い集中線: 密度のむらは 0 で足す (並びは前のまま)",
+          cmds.getAttr(root + ".dfx_density_noise_pct") == 0.0
+          and all(abs(g - math.degrees(o[0])) < 1e-6 for g, o in zip(got, old)), str(got[:3]))
+
+    # 密度のむら: 変えて更新すると、線が密な所とまばらな所に分かれる (本数は同じ)
+    setp(root + ".dfx_density_noise", 1.0)
+    run_tool(fl.FocusLinesUpdateTool)
+    want = fl.line_layout(40, aspect, 1, 0.5, 0.5, 1.0, 8)
+    got = [cmds.getAttr(l + ".dfx_angle") for l in lines_of(root)]
+    check("密度のむら 100: 線の角度が motion と同じ (本数 40 のまま)", len(got) == 40
+          and all(abs(g - math.degrees(w[0])) < 1e-6 for g, w in zip(got, want)), str(got[:3]))
 
 
 @section
@@ -1964,7 +2006,7 @@ def t21_speed_lines():
 
     # 太さ (入り・中・終わり) はすぐ反映
     for name, val in (("width_start", 0.01), ("width_mid", 0.03), ("width_end", 0.005)):
-        cmds.setAttr(root + ".dfx_" + name, val)
+        setp(root + ".dfx_" + name, val)
         v[name] = val
     pos(l0, 5)
     th = cmds.getAttr(l0 + "." + sl.LINE_THICK_ATTR)
@@ -1974,9 +2016,9 @@ def t21_speed_lines():
     check("太さ: 入り 0.01 / 中 0.03 / 終わり 0.005 (間はなめらか)",
           all(abs(a - b) < 1e-5 for a, b in zip(widths, want)), str([round(w, 4) for w in widths]))
 
-    cmds.setAttr(root + ".dfx_speed", 0.6)
-    cmds.setAttr(root + ".dfx_length", 1.2)
-    cmds.setAttr(root + ".dfx_length_random", 0.2)
+    setp(root + ".dfx_speed", 0.6)
+    setp(root + ".dfx_length", 1.2)
+    setp(root + ".dfx_length_random", 0.2)
     v.update(speed=0.6, length=1.2, length_random=0.2)
     check_frames("即反映 (速さ 0.6・長さ 1.2・太さ)", [3, 9, 17], v)
 
@@ -2029,10 +2071,10 @@ def t21_speed_lines():
     check("Y 65°: 線の範囲は四角から ±奥の届く距離 (4) まで (打ち切らなければ %.1f まで伸びる)" % wide[1],
           got[1] <= v["reach"] + 1e-9 and abs(got[2]) <= v["reach"] + 1e-9 and far <= v["reach"] + v["length"] + 1e-6
           and wide[1] > 10, str((got, far)))
-    cmds.setAttr(root + ".dfx_reach", 2.0)
+    setp(root + ".dfx_reach", 2.0)
     pos(l0, 7)
     check("奥の届く距離はすぐ反映", abs(cmds.getAttr(flow + ".dfx_umax") - 2.0) < 1e-9)
-    cmds.setAttr(root + ".dfx_reach", v["reach"])
+    setp(root + ".dfx_reach", v["reach"])
     check_frames("Y 65° (打ち切り)", [3, 9], v, min_visible=0.15)   # 大きく傾けると、画面に入る所は手前の一部だけ
     cmds.setAttr(band + ".ry", 0)
 
@@ -2064,7 +2106,7 @@ def t21_speed_lines():
     cmds.setAttr(band + ".rx", 0)
 
     # 更新: 四角は残る
-    cmds.setAttr(root + ".dfx_count", 15)
+    setp(root + ".dfx_count", 15)
     cmds.select(root)
     run_tool(sl.SpeedLinesUpdateTool)
     flow = cmds.ls(root + "_flow", long=True)[0]
@@ -2127,8 +2169,8 @@ def t22_camera_presets():
             cmds.select("persp")
             r1 = run_tool(create)
             for name, val in changes:
-                cmds.setAttr("%s.dfx_%s" % (r1, name), val)
-            cmds.setAttr(r1 + ".dfx_color", 1, 0, 0, type="float3")
+                setp("%s.dfx_%s" % (r1, name), val)
+            setp(r1 + ".dfx_color", 1, 0, 0, type="float3")
             expected = mu.read_param_values(r1, mod.stored_params())
             dialog.answer = os.path.join(tmp, mod.EFFECT_TYPE + "_p")
             cmds.select(r1)
@@ -2203,10 +2245,10 @@ def t23_camera_shake():
             if k:
                 saved[a] = cmds.listConnections(root + ".dfx_strength_" + a, plugs=True, source=True, destination=False)[0]
                 cmds.disconnectAttr(saved[a], root + ".dfx_strength_" + a)
-            cmds.setAttr(root + ".dfx_strength_" + a, 0)
+            setp(root + ".dfx_strength_" + a, 0)
         m = wm(node, f)
         for a, v in zip("xy", keep):
-            cmds.setAttr(root + ".dfx_strength_" + a, v)
+            setp(root + ".dfx_strength_" + a, v)
             if a in saved:
                 cmds.connectAttr(saved[a], root + ".dfx_strength_" + a)
         return m
@@ -2255,10 +2297,10 @@ def t23_camera_shake():
             rot_bad.append((f, "look", look * bx, d * bx + 0.3 * n[2]))
     check("注視点なし: 移動のブレは画面の横・縦 (カメラの X / Y 軸) に、強さ × 乱数", not bad, str(bad[:2]))
     check("注視点なし・回転 ON: rotateAxis が中心までの距離先のずれ相当の角度", not rot_bad, str(rot_bad[:2]))
-    cmds.setAttr(root + ".dfx_rotation", 0)
+    setp(root + ".dfx_rotation", 0)
     pos(cam, 9)
     check("回転 OFF: 回転のブレは無し (元の rotateAxis のまま)", near(cmds.getAttr(cam + ".rotateAxis")[0], (0, 0, 0)))
-    cmds.setAttr(root + ".dfx_rotation", 1)
+    setp(root + ".dfx_rotation", 1)
 
     # 強さのアニメーション (だんだん強く)
     cmds.setKeyframe(root, attribute="dfx_strength_x", time=1, value=0.0)
@@ -2271,12 +2313,12 @@ def t23_camera_shake():
         ok = ok and abs(d * axes(unshaken(root, cam, f))[0] - want) < 1e-4
     check("強さにキー: だんだん強くなる (すぐ反映)", ok and abs(cmds.getAttr(root + ".dfx_strength_x", time=1)) < 1e-9)
     cmds.cutKey(root, attribute="dfx_strength_x")
-    cmds.setAttr(root + ".dfx_strength_x", 0.3)
+    setp(root + ".dfx_strength_x", 0.3)
 
     # 間隔にキー → 更新でその時々の間隔
     cmds.setKeyframe(root, attribute="dfx_interval", time=1, value=1.0)
     cmds.setKeyframe(root, attribute="dfx_interval", time=40, value=8.0)
-    cmds.setAttr(root + ".dfx_interval_random", 0)
+    setp(root + ".dfx_interval_random", 0)
     cmds.select(root)
     run_tool(cs.CameraShakeUpdateTool)
     got = cmds.keyframe(root + ".dfx_noise_tx", query=True, timeChange=True)
@@ -2343,7 +2385,7 @@ def t23_camera_shake():
                 or (sz - bz).length() > 1e-6):
             bad.append((f, d * bx, 0.4 * n[0], d * by, 0.2 * n[1], (sz - bz).length()))
     check("注視点あり・回転 OFF: 画面の横・縦に動き、向きは変わらない (注視点も同じだけ動く)", not bad, str(bad[:2]))
-    cmds.setAttr(r2 + ".dfx_rotation", 1)
+    setp(r2 + ".dfx_rotation", 1)
     turned, bad = [], []
     for f in (2, 9, 17, 33):
         m = wm(c2, f)
@@ -2374,8 +2416,8 @@ def t23_camera_shake():
     cmds.fileDialog2 = dialog
     cmds.internalVar = lambda **kw: tmp + "/maya/"
     try:
-        cmds.setAttr(r2 + ".dfx_interval", 5)
-        cmds.setAttr(r2 + ".dfx_interpolation", 2)
+        setp(r2 + ".dfx_interval", 5)
+        setp(r2 + ".dfx_interpolation", 2)
         dialog.answer = os.path.join(tmp, "shake")
         cmds.select(r2)
         run_tool(_preset.PresetSaveTool)
@@ -2429,10 +2471,10 @@ def t24_shake_any_object():
     def still(root, node, f):
         keep = [cmds.getAttr(root + ".dfx_strength_" + a) for a in "xy"]
         for a in "xy":
-            cmds.setAttr(root + ".dfx_strength_" + a, 0)
+            setp(root + ".dfx_strength_" + a, 0)
         m = wm(node, f)
         for a, v in zip("xy", keep):
-            cmds.setAttr(root + ".dfx_strength_" + a, v)
+            setp(root + ".dfx_strength_" + a, v)
         return m
 
     sphere = cmds.ls(cmds.polySphere(name="ball")[0], long=True)[0]
@@ -2467,7 +2509,7 @@ def t24_shake_any_object():
     check("球: 球の X / Y 軸の向きに 強さ × 乱数 ぶれる (キーはそのまま)", not bad
           and cmds.keyframe(sphere + ".translateY", query=True, keyframeCount=True) == 2, str(bad[:2]))
     check("球: 回転のブレは「回転の基準距離」先のずれ相当の角度", not rot_bad, str(rot_bad[:2]))
-    cmds.setAttr(rs + ".dfx_rotation_distance", 1.0)
+    setp(rs + ".dfx_rotation_distance", 1.0)
     pos(sphere, 11)
     n = [cmds.getAttr(rs + "." + a) for a in cs.NOISE_ATTRS]
     check("回転の基準距離はすぐ反映", abs(cmds.getAttr(sphere + ".rotateAxisX")
@@ -2535,10 +2577,10 @@ def t25_hand_shake():
             m = wm(node, f)
             ra_z = cmds.getAttr(node + ".rotateAxisZ")
             for a in "xy":
-                cmds.setAttr(root + ".dfx_strength_" + a, 0)
+                setp(root + ".dfx_strength_" + a, 0)
             b = wm(node, f)
             for a, v in zip("xy", keep):
-                cmds.setAttr(root + ".dfx_strength_" + a, v)
+                setp(root + ".dfx_strength_" + a, v)
             bx, by, _, bp = axes(b)
             d = axes(m)[3] - bp
             out.append((d * bx, d * by, ra_z))
@@ -2567,20 +2609,20 @@ def t25_hand_shake():
           "%.4f" % max(steps))
     check("手ブレ: 横と縦は別の揺れ", any(abs(a / 0.1 - b / 0.06) > 0.2 for a, b, _ in o))
     # パラメータはすぐ反映
-    cmds.setAttr(root + ".dfx_period", 5)
+    setp(root + ".dfx_period", 5)
     fast = offsets(root, cam, frames)
     fast_steps = [abs(b[0] - a[0]) for a, b in zip(fast, fast[1:])]
     check("周期を短くすると速く揺れる (すぐ反映)", sum(fast_steps) > 2.5 * sum(steps),
           "%.3f → %.3f" % (sum(steps), sum(fast_steps)))
-    cmds.setAttr(root + ".dfx_period", 30)
-    cmds.setAttr(root + ".dfx_detail", 1.0)
+    setp(root + ".dfx_period", 30)
+    setp(root + ".dfx_detail", 1.0)
     detail = offsets(root, cam, frames)
     check("細かい揺れを増やすと細かくなる", sum(abs(b[0] - a[0]) for a, b in zip(detail, detail[1:]))
           > 1.3 * sum(steps))
-    cmds.setAttr(root + ".dfx_detail", 0.0)
-    cmds.setAttr(root + ".dfx_seed", 7)
+    setp(root + ".dfx_detail", 0.0)
+    setp(root + ".dfx_seed", 7)
     check("乱数シードで揺れ方が変わる", offsets(root, cam, [20])[0][0] != o[19][0])
-    cmds.setAttr(root + ".dfx_seed", 1)
+    setp(root + ".dfx_seed", 1)
     cmds.setKeyframe(root, attribute="dfx_strength_x", time=1, value=0)
     cmds.setKeyframe(root, attribute="dfx_strength_x", time=60, value=0.2)
     # キーがあると強さを一時的に 0 にできないので、カメラの X 軸 (回転だけから計算) で測る
@@ -2595,11 +2637,11 @@ def t25_hand_shake():
           and abs(ramp[1] - o[29][0] / 0.1 * cmds.getAttr(root + ".dfx_strength_x", time=30)) < 1e-4,
           str((ramp, o[29][0])))
     cmds.cutKey(root, attribute="dfx_strength_x")
-    cmds.setAttr(root + ".dfx_strength_x", 0.1)
-    cmds.setAttr(root + ".dfx_rotation", 0)
+    setp(root + ".dfx_strength_x", 0.1)
+    setp(root + ".dfx_rotation", 0)
     pos(cam, 20)
     check("回転のブレ OFF: 回転・傾きは無し", near(cmds.getAttr(cam + ".rotateAxis")[0], (0, 0, 0)))
-    cmds.setAttr(root + ".dfx_rotation", 1)
+    setp(root + ".dfx_rotation", 1)
 
     # 画ぶれと手ブレは 1 つのオブジェクトにどちらか 1 つ
     cmds.select(cam)
@@ -2633,12 +2675,12 @@ def t25_hand_shake():
     tw = [cmds.getAttr(con + ".twist", time=f) for f in range(1, 61, 3)]
     check("注視点あり: 傾きは lookAt の twist (元の値 3 を中心に ±1.5)",
           all(abs(t - 3.0) <= 1.5 + 1e-6 for t in tw) and max(tw) - min(tw) > 0.3, str(tw[:4]))
-    cmds.setAttr(r2 + ".dfx_rotation", 0)
+    setp(r2 + ".dfx_rotation", 0)
     pos(c2, 17)
     check("注視点あり・回転 OFF: 注視点はカメラと同じだけ動き、傾きなし",
           near(cmds.getAttr(aim + ".rotatePivotTranslate")[0], cmds.getAttr(c2 + ".rotatePivotTranslate")[0])
           and abs(cmds.getAttr(con + ".twist") - 3.0) < 1e-9)
-    cmds.setAttr(r2 + ".dfx_rotation", 1)
+    setp(r2 + ".dfx_rotation", 1)
     before = [wm(c2, f) for f in bf]
     cmds.select(r2)
     run_tool(bake.BakeTool, range_mode=bake.RANGE_CUSTOM, start_frame=1, end_frame=60)
@@ -2659,7 +2701,7 @@ def t25_hand_shake():
     cmds.fileDialog2 = dialog
     cmds.internalVar = lambda **kw: tmp + "/maya/"
     try:
-        cmds.setAttr(r3 + ".dfx_period", 12)
+        setp(r3 + ".dfx_period", 12)
         dialog.answer = os.path.join(tmp, "hand")
         cmds.select(ball)
         run_tool(_preset.PresetSaveTool)
@@ -2720,10 +2762,10 @@ def t26_camera_shake_z():
     def still(root, node, f):
         keep = [cmds.getAttr(root + ".dfx_strength_" + a) for a in "xyz"]
         for a in "xyz":
-            cmds.setAttr(root + ".dfx_strength_" + a, 0)
+            setp(root + ".dfx_strength_" + a, 0)
         m = wm(node, f)
         for a, v in zip("xyz", keep):
-            cmds.setAttr(root + ".dfx_strength_" + a, v)
+            setp(root + ".dfx_strength_" + a, v)
         return m
 
     # 既定は Z 0 (前と同じぶれ方)。X / Y の乱数は Z を追加する前と同じ
@@ -2738,7 +2780,7 @@ def t26_camera_shake_z():
     d = axes(wm(cam, 9))[3] - axes(still(root, cam, 9))[3]
     check("Z 0 ならカメラの前後には動かない", abs(d * axes(still(root, cam, 9))[2]) < 1e-9)
 
-    cmds.setAttr(root + ".dfx_strength_z", 0.5)
+    setp(root + ".dfx_strength_z", 0.5)
     bad = []
     for f in (1, 4, 9, 17, 26):
         m = wm(cam, f)
@@ -2780,9 +2822,9 @@ def t26_camera_shake_z():
         if abs(dd * bz - 0.6 * n[4]) > 1e-4 or (axes(m)[2] - bz).length() > 1e-6:
             bad.append((f, dd * bz, 0.6 * n[4], (axes(m)[2] - bz).length()))
     check("注視点あり・回転 OFF: 前後にもぶれ、注視点も同じだけ動くので向きは変わらない", not bad, str(bad[:2]))
-    cmds.setAttr(r2 + ".dfx_rotation", 1)
-    cmds.setAttr(r2 + ".dfx_strength_x", 0)
-    cmds.setAttr(r2 + ".dfx_strength_y", 0)
+    setp(r2 + ".dfx_rotation", 1)
+    setp(r2 + ".dfx_strength_x", 0)
+    setp(r2 + ".dfx_strength_y", 0)
     pos(c2, 8)
     a_off = om.MVector(*cmds.getAttr(aim + ".rotatePivotTranslate")[0])
     check("注視点あり・回転 ON: Z のブレでは注視点は動かない (カメラだけ前後)", a_off.length() < 1e-9
@@ -2827,10 +2869,10 @@ def t27_hand_shake_z():
             m = wm(node, f)
             keep = [cmds.getAttr(root + ".dfx_strength_" + a) for a in "xyz"]
             for a in "xyz":
-                cmds.setAttr(root + ".dfx_strength_" + a, 0)
+                setp(root + ".dfx_strength_" + a, 0)
             b = wm(node, f)
             for a, v in zip("xyz", keep):
-                cmds.setAttr(root + ".dfx_strength_" + a, v)
+                setp(root + ".dfx_strength_" + a, v)
             bx, by, bz, bp = axes(b)
             d = axes(m)[3] - bp
             out.append((d * bx, d * by, d * bz, (axes(m)[2] - bz).length()))
@@ -2843,7 +2885,7 @@ def t27_hand_shake_z():
     check("手ブレ Z: 既定 0・キーを打てる", cmds.getAttr(root + ".dfx_strength_z") == 0
           and cmds.getAttr(root + ".dfx_strength_z", keyable=True))
     check("Z 0 なら前後には揺れない", all(abs(o[2]) < 1e-9 for o in z_offsets(root, cam, [5, 30])))
-    cmds.setAttr(root + ".dfx_strength_z", 0.3)
+    setp(root + ".dfx_strength_z", 0.3)
     frames = list(range(1, 61))
     o = z_offsets(root, cam, frames)
     zs = [z for _, _, z, _ in o]
@@ -2852,7 +2894,7 @@ def t27_hand_shake_z():
           and max(abs(b - a) for a, b in zip(zs, zs[1:])) < 0.3 / 4
           and all(abs(x) < 1e-9 and abs(y) < 1e-9 for x, y, _, _ in o),
           "最大 %.3f" % max(abs(z) for z in zs))
-    cmds.setAttr(root + ".dfx_strength_x", 0.3)
+    setp(root + ".dfx_strength_x", 0.3)
     xs = [x for x, _, _, _ in z_offsets(root, cam, frames)]
     check("Z は X とは別の揺れ", any(abs(a - b) > 0.05 for a, b in zip(xs, zs)))
     before = [wm(cam, f) for f in (1, 20, 45)]
@@ -2939,7 +2981,7 @@ def t28_shockwave():
     # すぐ反映
     for name, val in (("speed", 3.0), ("decay", 0.25), ("thickness", 0.8), ("thickness_end", 1.0),
                       ("flatten", 0.3), ("fade_frames", 3.0), ("start_frame", 4.0), ("interval", 6.0)):
-        cmds.setAttr(root + ".dfx_" + name, val)
+        setp(root + ".dfx_" + name, val)
         v[name] = val
     check_rings("即反映: 初速・減衰率・太さ・平たさ・消えるフレーム数・開始・間隔", v, 10.0,
                 [4, 5, 7, 10, 13, 16, 20, 24])
@@ -2956,7 +2998,7 @@ def t28_shockwave():
 
     # 減衰が強すぎて届かない
     LOGS[:] = []
-    cmds.setAttr(root + ".dfx_decay", 0.6)
+    setp(root + ".dfx_decay", 0.6)
     v["decay"] = 0.6
     target, t_reach, ok = sw.reach(10.0, 3.0, 0.6)
     check_rings("届かない時: 最大の半径の 99% まで広がって消える", v, 10.0, [5, 6, 8, 10, 14, 20])
@@ -2964,12 +3006,12 @@ def t28_shockwave():
     cmds.select(root)
     run_tool(sw.ShockwaveUpdateTool)
     check("届かない時はログで知らせる", any(u"届きません" in m for m in LOGS), str(LOGS[-2:]))
-    cmds.setAttr(root + ".dfx_decay", 0.25)
+    setp(root + ".dfx_decay", 0.25)
     v["decay"] = 0.25
 
     # 更新: 輪の数・分割数
-    cmds.setAttr(root + ".dfx_count", 3)
-    cmds.setAttr(root + ".dfx_subdivisions", 24)
+    setp(root + ".dfx_count", 3)
+    setp(root + ".dfx_subdivisions", 24)
     cmds.select(edge)  # ロケータを選んでもよい
     run_tool(sw.ShockwaveUpdateTool)
     rings = [cmds.ls("%s_ring_%02d" % (root, i), long=True)[0] for i in (1, 2, 3)]
@@ -3046,7 +3088,7 @@ def t38_straight_colors():
     check("衝撃波: 色はそのまま、不透明度は透明度に",
           near(cmds.getAttr(root + "_mat.outColor")[0], (1.0, 0.5, 0.0))
           and near(cmds.getAttr(root + "_mat.outTransparency")[0], (0.6, 0.6, 0.6)))
-    cmds.setAttr(root + ".dfx_opacity", 1.0)
+    setp(root + ".dfx_opacity", 1.0)
     check("衝撃波: 不透明度を変えるとすぐ反映", near(cmds.getAttr(root + "_mat.outTransparency")[0], (0, 0, 0)))
     cam = cmds.camera()[0]
     cmds.select(cam)
@@ -3146,23 +3188,23 @@ def t29_ghost_afterimage():
           not any(cmds.getAttr("%s_ghost_%02d.visibility" % (root, i)) for i in range(1, 5)))
     for name, val in (("interval", 0.5), ("opacity_start", 1.0), ("opacity_end", 0.5),
                       ("scale_end", 0.4), ("min_speed", 0.2), ("full_speed", 0.6)):
-        cmds.setAttr(root + ".dfx_" + name, val)
+        setp(root + ".dfx_" + name, val)
         v[name] = val
     check_ghosts("即反映: 間隔・不透明度・大きさ・速さのしきい値", v, [3, 7, 12, 19])
-    cmds.setAttr(root + ".dfx_color_end", 1, 0, 0, type="float3")
+    setp(root + ".dfx_color_end", 1, 0, 0, type="float3")
     pos(ball, 5)
     op = 1 - cmds.getAttr("%s_ghost_04_mat.outTransparencyR" % root)
     check("即反映: 色 (最後の残像は最後の色)",
           op > 0.1 and near(cmds.getAttr("%s_ghost_04_mat.outColor" % root)[0], (1, 0, 0)), str(op))
-    cmds.setKeyframe(root, attribute="dfx_opacity_start", time=1, value=0.0)
-    cmds.setKeyframe(root, attribute="dfx_opacity_start", time=11, value=1.0)
+    cmds.setKeyframe(root, attribute="dfx_opacity_start_pct", time=1, value=0.0)
+    cmds.setKeyframe(root, attribute="dfx_opacity_start_pct", time=11, value=100.0)
     pos(ball, 3)
     a = cmds.getAttr("%s_ghost_01_mat.outTransparencyR" % root)
     pos(ball, 9)
     b = cmds.getAttr("%s_ghost_01_mat.outTransparencyR" % root)
     check("不透明度にキーを打てば、だんだん濃くできる", a > b, "%s %s" % (a, b))
-    cmds.cutKey(root, attribute="dfx_opacity_start")
-    cmds.setAttr(root + ".dfx_opacity_start", 1.0)
+    cmds.cutKey(root, attribute="dfx_opacity_start_pct")
+    setp(root + ".dfx_opacity_start", 1.0)
 
     # 形は元のメッシュとつながっている
     hist = cmds.ls(cmds.listHistory(ball), type="polySphere")[0]
@@ -3193,7 +3235,7 @@ def t29_ghost_afterimage():
           parts == [r2 + "_ghost_01_blade", r2 + "_ghost_01_handle"] and not bad, str(bad[:2]))
 
     # 更新 (付けたオブジェクトを選んでもよい)
-    cmds.setAttr(root + ".dfx_count", 6)
+    setp(root + ".dfx_count", 6)
     cmds.select(ball)
     run_tool(gb.GhostBlurUpdateTool)
     v["count"] = 6
@@ -3304,13 +3346,13 @@ def t30_ghost_smear():
     check("動いていると後ろへ伸びる", max(r) > 2.5, str(max(r)))
     for name, val in (("frames", 5.0), ("amount", 0.6), ("start", 0.5), ("falloff", 2.0),
                       ("samples", 9)):
-        cmds.setAttr(root + ".dfx_" + name, val)
+        setp(root + ".dfx_" + name, val)
         v[name] = val
     check_points("即反映: 伸びるフレーム数・強さ・伸び始める位置・カーブ・なめらかさ", v, [5, 9, 15])
-    cmds.setAttr(root + ".dfx_amount", 0.0)
+    setp(root + ".dfx_amount", 0.0)
     r = radii(8)
     check("強さ 0 で元の形", max(abs(x - 1) for x in r) < 1e-4)
-    cmds.setAttr(root + ".dfx_amount", 1.0)
+    setp(root + ".dfx_amount", 1.0)
     v["amount"] = 1.0
 
     # まっすぐ等速で動く球: 前はほぼそのまま、後ろが伸びる。上限で止まる
@@ -3329,12 +3371,12 @@ def t30_ghost_smear():
     front, back = extent(10)
     check("等速: 前はほぼそのまま・後ろは約 3 フレーム分 (3) 伸びる",
           abs(front - 1) < 0.02 and -4.2 < back < -3.5, "%s %s" % (front, back))
-    cmds.setAttr(r2 + ".dfx_max_stretch", 0.5)
+    setp(r2 + ".dfx_max_stretch", 0.5)
     front, back = extent(10)
     check("最大の伸び: 大きさ (2) × 0.5 = 1 までしか伸びない", back > -2.05, str(back))
 
     # 更新
-    cmds.setAttr(root + ".dfx_divisions", 4)
+    setp(root + ".dfx_divisions", 4)
     cmds.select(root)
     run_tool(gb.GhostBlurUpdateTool)
     lattice = cmds.ls(root + "_lattice", long=True)[0]
@@ -3444,14 +3486,14 @@ def t31_ghost_trail():
     pos(ball, 8)
     check("動いていると帯が出る", cmds.getAttr(mesh + ".visibility"))
     for name, val in (("length", 4.0), ("width_start", 0.5), ("width_end", 0.8)):
-        cmds.setAttr(root + ".dfx_" + name, val)
+        setp(root + ".dfx_" + name, val)
         v[name] = val
     check_ribbon("即反映: 長さ・根元と先の太さ", v, [6, 15])
     cmds.setAttr(a + ".translate", 0, 2, 0.5, type="double3")
     check_ribbon("端のロケータを動かすと帯が変わる", v, [9])
     shader = cmds.listConnections(cmds.listConnections(cmds.listRelatives(mesh, shapes=True)[0],
                                                       type="shadingEngine")[0] + ".surfaceShader")[0]
-    cmds.setAttr(root + ".dfx_opacity_start", 0.3)
+    setp(root + ".dfx_opacity_start", 0.3)
     tramp = cmds.listConnections(shader + ".outTransparency")[0]
     check("即反映: 不透明度 (根元の透明度 = 1 - 0.3)",
           near(cmds.getAttr(tramp + ".colorEntryList[0].color")[0], (0.7, 0.7, 0.7)))
@@ -3509,7 +3551,7 @@ def t31_ghost_trail():
 
     # 更新: 分割数を変えてもロケータの位置はそのまま
     a, b = [cmds.ls("%s_%s" % (root, s), long=True)[0] for s in "ab"]
-    cmds.setAttr(root + ".dfx_segments", 10)
+    setp(root + ".dfx_segments", 10)
     cmds.select(root)
     run_tool(gb.GhostBlurUpdateTool)
     mesh = cmds.ls(root + "_trail", long=True)[0]
@@ -3592,8 +3634,8 @@ def t32_ghost_common():
     cmds.internalVar = lambda **kw: tmp + "/maya/"
     try:
         a1 = "|dfx_afterimage1"
-        cmds.setAttr(a1 + ".dfx_count", 7)
-        cmds.setAttr(a1 + ".dfx_opacity_end", 0.33)
+        setp(a1 + ".dfx_count", 7)
+        setp(a1 + ".dfx_opacity_end", 0.33)
         dialog.answer = os.path.join(tmp, "ghost")
         cmds.select(a1)
         run_tool(_preset.PresetSaveTool)
@@ -3720,8 +3762,8 @@ def t33_weather_wind():
     # 突風あり: 強さが時々増える
     cmds.cutKey(w, attribute="dfx_strength")
     cmds.setAttr(w + ".rotateY", 0)
-    cmds.setAttr(w + ".dfx_strength", 0.2)
-    cmds.setAttr(w + ".dfx_gust", 1.5)
+    setp(w + ".dfx_strength", 0.2)
+    setp(w + ".dfx_gust", 1.5)
     cmds.select(w)
     run_tool(wind.WindUpdateTool)
     vx = cmds.getAttr(w + ".dfxWindX")
@@ -3789,11 +3831,11 @@ def t34_weather_rain_snow():
                 shown.append(cmds.xform(s, q=True, ws=True, t=True))
     check("雨: はねは地面 (箱の底) に出る", shown and all(abs(p[1]) < 1e-6 for p in shown),
           str(len(shown)))
-    cmds.setAttr(root + ".dfx_amount", 0.0)
+    setp(root + ".dfx_amount", 0.0)
     pos(drops[0], 9)
     check("雨: 量 0 で降らない (キーで降り始め・止みを作れる)",
           not any(cmds.getAttr(d + ".visibility") for d in drops + splashes))
-    cmds.setAttr(root + ".dfx_amount", 1.0)
+    setp(root + ".dfx_amount", 1.0)
     # 風: X に 0.3 / フレーム → 線が傾き、横に流れる
     cmds.select(clear=True)
     run_tool(wind.WindTool, strength=0.3, gust=0.0, turbulence=0.0)
@@ -4051,7 +4093,7 @@ def t37_weather_common():
     rain = run_tool(weather.RainTool, count=30)
     area = cmds.ls(rain + "_area", long=True)[0]
     cmds.setAttr(area + ".scaleX", 12)
-    cmds.setAttr(rain + ".dfx_count", 50)
+    setp(rain + ".dfx_count", 50)
     cmds.select(area)  # 範囲の箱を選んでもよい
     run_tool(weather.WeatherUpdateTool)
     check("更新: 粒の数が変わり、範囲の箱・カメラ・風のつながりはそのまま",
@@ -4068,7 +4110,7 @@ def t37_weather_common():
     cmds.fileDialog2 = dialog
     cmds.internalVar = lambda **kw: tmp + "/maya/"
     try:
-        cmds.setAttr(rain + ".dfx_speed", 2.5)
+        setp(rain + ".dfx_speed", 2.5)
         dialog.answer = os.path.join(tmp, "rain")
         cmds.select(rain)
         run_tool(_preset.PresetSaveTool)
@@ -4156,13 +4198,13 @@ def t39_weather_custom_texture():
     check("テクスチャ: ルートに文字列で保存 (表示名に「(更新)」)",
           cmds.getAttr(root + ".dfx_texture") == mine
           and cmds.attributeQuery("dfx_texture", node=root, niceName=True).endswith(u"(更新)"))
-    cmds.setAttr(root + ".dfx_texture", other, type="string")
+    setp(root + ".dfx_texture", other, type="string")
     cmds.select(root)
     run_tool(weather.WeatherUpdateTool)
     tex = cmds.ls(root + "_mat_file")[0]
     check("テクスチャ: ファイルを変えて「天候を更新」で差し替わる",
           cmds.getAttr(tex + ".fileTextureName") == other)
-    cmds.setAttr(root + ".dfx_texture", "", type="string")
+    setp(root + ".dfx_texture", "", type="string")
     run_tool(weather.WeatherUpdateTool)
     tex = cmds.ls(root + "_mat_file")[0]
     check("テクスチャ: 空欄に戻すと既定の絵", cmds.getAttr(tex + ".fileTextureName").endswith(__import__("dummy_effect_maker.textures", fromlist=["x"]).file_name("puff")))
@@ -4263,9 +4305,9 @@ def t40_explosion():
     pos(b0, h0["frame"] + 0.5)
     after = cmds.getAttr(b0 + ".lodVisibility")
     check("当たった弾は、当たったフレームから消える", before and not after)
-    cmds.setAttr(er + ".dfx_hide_bullet", False)
+    setp(er + ".dfx_hide_bullet", False)
     check("「当たった弾を消す」OFF なら消えない", cmds.getAttr(b0 + ".lodVisibility"))
-    cmds.setAttr(er + ".dfx_hide_bullet", True)
+    setp(er + ".dfx_hide_bullet", True)
 
     def group(name):
         return cmds.listRelatives("%s|%s_%s" % (er, er, name), children=True, fullPath=True) or []
@@ -4287,10 +4329,10 @@ def t40_explosion():
     pos(flash, h0["frame"] + 4)
     fire_x = [cmds.xform(f, q=True, ws=True, t=True)[0] for f in fires if cmds.getAttr(f + ".visibility")]
     check("火の玉は壁の手前 (弾の来た方) に広がる", fire_x and all(x < 9.5 for x in fire_x), str(fire_x))
-    cmds.setAttr(er + ".dfx_size", 2.0)
+    setp(er + ".dfx_size", 2.0)
     pos(flash, h0["frame"] + 1)
     s2 = cmds.getAttr(flash + ".scaleX")
-    cmds.setAttr(er + ".dfx_size", 1.0)
+    setp(er + ".dfx_size", 1.0)
     s1 = cmds.getAttr(flash + ".scaleX")
     check("即反映: 大きさ 2 で閃光も 2 倍", abs(s2 - 2 * s1) < 1e-6, str((s1, s2)))
 
@@ -4822,13 +4864,13 @@ def t43_nuke():
     shock_t = cmds.getAttr(cmds.ls(wx.short(root) + "_shock_mat")[0] + ".outTransparencyR")
     check("核爆発: 衝撃波の輪は広がりながら薄れる", abs(shock_t - (1 - mo.nuke_shock(6, v, (0, 0, 0), ((1, 0, 0), (0, 1, 0), (0, 0, 1)))[4])) < 1e-4)
 
-    cmds.setAttr(root + ".dfx_size", 20.0)
+    setp(root + ".dfx_size", 20.0)
     pos(cam, 25)
     v2 = dict(v, size=20.0)
     m = cmds.getAttr(center + ".worldMatrix[0]")
     p, sz, vis, rot = mo.nuke_cap(0, 8, 25, v2, (m[12], m[13], m[14]), tuple(_unit(m[4 * r:4 * r + 3]) for r in range(3)))
     check("核爆発: 大きさをすぐ反映 (チャンネルボックス)", same(group("cap")[0], p, None, sz, vis))
-    cmds.setAttr(root + ".dfx_cap_count", 12)
+    setp(root + ".dfx_cap_count", 12)
     cmds.select(root)
     run_tool(nuke.NukeUpdateTool)
     check("核爆発: 更新で煙の数が変わる (爆心のロケータはそのまま)", len(group("cap")) == 12
@@ -4950,7 +4992,7 @@ def t44_lightning():
     check("稲妻: 光っていない間は見えない (太さ 0・透明)",
           all(_mag(cmds.getAttr(j + ".worldMatrix[0]")[0:3]) < 1e-9 for j in joints)
           and cmds.getAttr(r + "_bolt_mat.outTransparencyR") == 1.0)
-    cmds.setAttr(real_root + ".dfx_segments", 30)
+    setp(real_root + ".dfx_segments", 30)
     cmds.select(real_root)
     run_tool(__import__("dummy_effect_maker.tools.weather", fromlist=["x"]).WeatherUpdateTool)
     joints = cmds.listRelatives(cmds.ls(r + "_joints", long=True)[0], children=True, fullPath=True)
@@ -5005,7 +5047,7 @@ def t45_attribute_editor():
     ed._commit("color")
     check("エディタ: 色も書ける", near(cmds.getAttr(rain + ".dfx_color")[0], (1.0, 0.0, 0.0), 1e-6))
     # チャンネルボックスなどで変えた値を拾う
-    cmds.setAttr(rain + ".dfx_opacity", 0.3)
+    setp(rain + ".dfx_opacity", 0.3)
     ed.refresh()
     check("エディタ: ほかで変えた値も表示に出る", abs(ed.rows["opacity"][1]() - 0.3) < 1e-6)
     # キー: ◆ で打つ / 消す、色で分かる
@@ -5019,7 +5061,7 @@ def t45_attribute_editor():
     ed._on_key(ed.rows["amount"][0])
     check("エディタ: ◆ でキー (このフレーム = 赤、ほかのフレーム = 桃、もう一度で消す)",
           state1 == "key" and state2 == "animated"
-          and not cmds.keyframe(rain + ".dfx_amount", query=True, keyframeCount=True), str((state1, state2)))
+          and not cmds.keyframe(rain + ".dfx_amount_pct", query=True, keyframeCount=True), str((state1, state2)))
     # 「(更新)」の項目 → 更新ボタンで作り直す
     ed.rows["count"][2](8)
     ed._commit("count")
@@ -5103,7 +5145,7 @@ def t45_attribute_editor():
     try:
         cmds.select(cam)
         rain = cmds.ls(run_tool(weather.RainTool, count=10), long=True)[0]
-        cmds.setAttr(rain + ".dfx_speed", 5.0)
+        setp(rain + ".dfx_speed", 5.0)
         cmds.select(cam)
         rain2 = cmds.ls(run_tool(weather.RainTool, count=10), long=True)[0]
         cmds.select(rain, rain2)   # 2 つ選んでいても、保存は表示中の 1 つ
@@ -5115,8 +5157,8 @@ def t45_attribute_editor():
         check("保存・読み込み: 「保存」で表示中のエフェクトを保存 (種類ごとのフォルダ)", os.path.isfile(saved)
               and call["fileMode"] == 0 and call["startingDirectory"].replace("\\", "/").endswith("presets/rain"),
               str(call))
-        cmds.setAttr(rain + ".dfx_speed", 1.0)
-        cmds.setAttr(rain2 + ".dfx_speed", 2.0)
+        setp(rain + ".dfx_speed", 1.0)
+        setp(rain2 + ".dfx_speed", 2.0)
         cmds.select(rain, rain2)
         ed.refresh()
         dialog.answer = saved
@@ -5240,14 +5282,14 @@ def t46_explosion_single():
     pos(cam, 8)
     p0 = cmds.getAttr(group("rings")[0] + ".worldMatrix[0]")[12:15]
     check("爆発 (単体): 爆心を動かすと付いてくる (作り直さなくても)", abs(p0[0] - 10) < 0.2, str(p0))
-    cmds.setAttr(root + ".dfx_fire_count", 9)
+    setp(root + ".dfx_fire_count", 9)
     cmds.select(root)
     run_tool(ex.ExplosionUpdateTool)
     check("爆発 (単体): 「着弾爆発を更新」で選んでも数が変わる (爆心はそのまま)", len(group("fire")) == 9
           and abs(cmds.getAttr(center + ".translateX") - 10) < 1e-9 and not ex.colliders(cmds))
     from dummy_effect_maker.tools import explosion_single as _es
     from dummy_effect_maker.tools._attr_backend import update_tool_name
-    cmds.setAttr(root + ".dfx_fire_count", 4)
+    setp(root + ".dfx_fire_count", 4)
     cmds.select(root)
     run_tool(_es.ExplosionSingleUpdateTool)
     check("爆発 (単体): 爆発タブの「爆発 (単体) を更新」で数が変わる (アトリビュートエディタの更新もこれ)",
@@ -5439,8 +5481,8 @@ def t48_wisp():
     check("細い煙: 根元はまっすぐ上がり (横のずれは風と出る場所の動きだけ)、先ほど高く太い",
           early[0][1] < early[2][1] < tip[1] and abs(early[0][0] - base[0]) < 0.06
           and _mag(cmds.getAttr(joints[15] + ".worldMatrix[0]")[0:3]) > _mag(cmds.getAttr(joints[1] + ".worldMatrix[0]")[0:3]))
-    cmds.setAttr(root + ".dfx_count", 3)
-    cmds.setAttr(root + ".dfx_style", 1)
+    setp(root + ".dfx_count", 3)
+    setp(root + ".dfx_style", 1)
     cmds.select(root)
     run_tool(weather.WeatherUpdateTool)
     joints = cmds.listRelatives(cmds.ls(r + "_joints", long=True)[0], children=True, fullPath=True)
@@ -5507,12 +5549,12 @@ def t49_cloth():
     rel_a = [a - b for a, b in zip(after, (5, 0, -2))]
     check("波打つ布: 舞台を回す・拡大縮小すると、布の束がまとめて動く",
           near(rel_a, (2 * rel_b[2], 2 * rel_b[1], -2 * rel_b[0]), 1e-3), str((rel_b, rel_a)))
-    cmds.setAttr(root + ".dfx_pin_ends", True)
+    setp(root + ".dfx_pin_ends", True)
     cmds.currentTime(13)
     shape = cmds.listRelatives(cmds.ls(r + "_lattice_01", long=True)[0], shapes=True, fullPath=True)[0]
     ends = [cmds.getAttr("%s.pt[%d][1][%d].yValue" % (shape, i, k)) for i in (0, 7) for k in range(cloth.ACROSS)]
     check("波打つ布: 両端を押さえると端は波打たない (すぐ反映)", all(abs(e - 0.5) < 1e-6 for e in ends), str(ends))
-    cmds.setAttr(root + ".dfx_layers", 5)
+    setp(root + ".dfx_layers", 5)
     cmds.select(root)
     run_tool(cloth.ClothUpdateTool)
     check("波打つ布: 「波打つ布を更新」で枚数が変わる (舞台はそのまま)",
@@ -5582,7 +5624,7 @@ def t50_tunnel_lines():
     cmds.currentTime(11)
     d1 = [-cmds.getAttr(n + ".translateZ") for n in items]
     away = sum(1 for a, b in zip(d0, d1) if b > a)
-    cmds.setAttr(root + ".dfx_direction", 1)   # 手前へ
+    setp(root + ".dfx_direction", 1)   # 手前へ
     cmds.currentTime(10)
     t0 = [-cmds.getAttr(n + ".translateZ") for n in items]
     cmds.currentTime(11)
@@ -5590,8 +5632,8 @@ def t50_tunnel_lines():
     toward = sum(1 for a, b in zip(t0, t1) if b < a)
     check("トンネル: 流れる向き (奥へ = 遠ざかる / 手前へ = 近づく。すぐ反映)", away >= 10 and toward >= 10, str((away, toward)))
     # 消える距離: 完全に消える距離より奥・手前の端より手前には大きさがない
-    cmds.setAttr(root + ".dfx_fade_start", 5.0)
-    cmds.setAttr(root + ".dfx_fade_end", 8.0)
+    setp(root + ".dfx_fade_start", 5.0)
+    setp(root + ".dfx_fade_end", 8.0)
     bad = []
     for f in (3, 21, 44):
         cmds.currentTime(f)
@@ -5602,15 +5644,15 @@ def t50_tunnel_lines():
                 bad.append((f, d, s))
     check("トンネル: 消え始める距離 → 完全に消える距離で小さくなる (すぐ反映)", not bad, str(bad[:3]))
     # トンネルの回転 (キーを打った回転 + 回り続ける速さ) と、線の太さ (入り・中・終わり)
-    cmds.setAttr(root + ".dfx_fade_start", 25.0)
-    cmds.setAttr(root + ".dfx_fade_end", 40.0)
-    cmds.setAttr(root + ".dfx_direction", 0)
-    cmds.setAttr(root + ".dfx_roll_speed", 5.0)
+    setp(root + ".dfx_fade_start", 25.0)
+    setp(root + ".dfx_fade_end", 40.0)
+    setp(root + ".dfx_direction", 0)
+    setp(root + ".dfx_roll_speed", 5.0)
     cmds.setKeyframe(root, attribute="dfx_roll", time=1, value=0.0)
     cmds.setKeyframe(root, attribute="dfx_roll", time=40, value=120.0)
-    cmds.setAttr(root + ".dfx_width_start", 0.02)
-    cmds.setAttr(root + ".dfx_width_mid", 0.07)
-    cmds.setAttr(root + ".dfx_width_end", 0.01)
+    setp(root + ".dfx_width_start", 0.02)
+    setp(root + ".dfx_width_mid", 0.07)
+    setp(root + ".dfx_width_end", 0.01)
     src = cmds.ls(r + "_itemSrc", long=True)[0]
     bad = []
     for f in (4, 19, 33):
@@ -5633,10 +5675,10 @@ def t50_tunnel_lines():
     check("トンネル: 回転 (キー + 回り続ける速さ) でらせんに流れ、線の太さ (入り・中・終わり) が motion.py と同じ",
           not bad and abs(v["roll"] - 120.0 * 32 / 39.0) < 30, str(bad[:3]))
     cmds.cutKey(root, attribute="dfx_roll")
-    cmds.setAttr(root + ".dfx_roll", 0.0)
-    cmds.setAttr(root + ".dfx_roll_speed", 0.0)
-    cmds.setAttr(root + ".dfx_shape", tl.SHAPES.index(tl.SHAPE_HEART))
-    cmds.setAttr(root + ".dfx_count", 20)
+    setp(root + ".dfx_roll", 0.0)
+    setp(root + ".dfx_roll_speed", 0.0)
+    setp(root + ".dfx_shape", tl.SHAPES.index(tl.SHAPE_HEART))
+    setp(root + ".dfx_count", 20)
     cmds.select(root)
     run_tool(tl.TunnelLinesUpdateTool)
     items = cmds.listRelatives(cmds.ls(r + "_items", long=True)[0], children=True, fullPath=True)
@@ -5654,10 +5696,10 @@ def t50_tunnel_lines():
           len(items) == 20 and cmds.polyEvaluate(src, face=True) == 24 and not bad
           and near(cmds.getAttr(vanish + ".translate")[0], (3.0, 1.5, -20.0)), str(bad[:3]))
     # 残像と尾 (星): 残像の段ごとのグループ (前の位置で小さく・後ろほど薄い) と尾の線
-    cmds.setAttr(root + ".dfx_shape", tl.SHAPES.index(tl.SHAPE_STAR))
-    cmds.setAttr(root + ".dfx_trail", tl.TRAILS.index(tl.TRAIL_BOTH))
-    cmds.setAttr(root + ".dfx_ghost_count", 3)
-    cmds.setAttr(root + ".dfx_roll_speed", 3.0)
+    setp(root + ".dfx_shape", tl.SHAPES.index(tl.SHAPE_STAR))
+    setp(root + ".dfx_trail", tl.TRAILS.index(tl.TRAIL_BOTH))
+    setp(root + ".dfx_ghost_count", 3)
+    setp(root + ".dfx_roll_speed", 3.0)
     cmds.select(root)
     run_tool(tl.TunnelLinesUpdateTool)
     v = mu.read_param_values(root, tl.KIND.stored_params())
@@ -5753,20 +5795,20 @@ def t51_electric():
     check("電撃: まとわりつく形・太さが motion.py と同じ (動くオブジェクト)", not bad, str(bad[:3]))
     pos(cam, 61)
     check("電撃: 終わったら消える", all(_mag(cmds.getAttr(j + ".worldMatrix[0]")[0:3]) < 1e-9 for j in joints))
-    cmds.setAttr(root + ".dfx_mode", 1)   # 外へ放電 (作り直さずに切り替わる)
-    cmds.setAttr(root + ".dfx_inner", 0.5)
+    setp(root + ".dfx_mode", 1)   # 外へ放電 (作り直さずに切り替わる)
+    setp(root + ".dfx_inner", 0.5)
     v = mu.read_param_values(root, el.ANIME.stored_params())
     bad = compare(mo.STYLE_ANIME, frames, v)
     check("電撃: 外へ放電に切り替えても motion.py と同じ (作り直さない)", v["mode"] == mo.ELECTRIC_OUT and not bad,
           str(bad[:3]))
-    cmds.setAttr(root + ".dfx_opacity", 0.6)
+    setp(root + ".dfx_opacity", 0.6)
     pos(cam, 10)
     check("電撃: 不透明度がシェーダーに入る",
           abs(cmds.getAttr(r + "_bolt_mat.outTransparencyR") - 0.4) < 1e-4
           and abs(cmds.getAttr(r + "_glow_mat.outTransparencyR") - (1 - 0.6 * v["glow_opacity"])) < 1e-4)
     # 本数・点の数を変えて更新
-    cmds.setAttr(root + ".dfx_count", 3)
-    cmds.setAttr(root + ".dfx_segments", 6)
+    setp(root + ".dfx_count", 3)
+    setp(root + ".dfx_segments", 6)
     cmds.select(root)
     run_tool(weather.WeatherUpdateTool)
     st["joints"] = cmds.listRelatives(cmds.ls(r + "_joints", long=True)[0], children=True, fullPath=True)
@@ -5822,11 +5864,11 @@ def t52_presets_all_types():
             root = cmds.ls(result[0] if isinstance(result, list) else result, long=True)[0]
             effect_type = cmds.getAttr(root + ".dfxEffectType")
             spec = catalog.spec(effect_type)
-            cmds.setAttr(root + ".dfx_" + name, saved_value)
+            setp(root + ".dfx_" + name, saved_value)
             cmds.select(root)
             dialog.answer = os.path.join(tmp, effect_type)
             saved = run_tool(_preset.PresetSaveTool)
-            cmds.setAttr(root + ".dfx_" + name, other)
+            setp(root + ".dfx_" + name, other)
             cmds.select(root)
             dialog.answer = saved
             run_tool(_preset.PresetLoadTool)
@@ -5945,11 +5987,11 @@ def t53_leaves():
     bad = compare(vort, (1, 4, 12, 25, 46, 61, 90), place_vortex)
     check("落ち葉 (地面の渦): 位置・向き・大きさ・表示が motion.py と同じ (動いて回ったロケータ)", not bad, str(bad[:2]))
     # パラメータをすぐ変えられる (作り直さない)
-    cmds.setAttr(vort + ".dfx_lift", 2.0)
+    setp(vort + ".dfx_lift", 2.0)
     v = mu.read_param_values(vort, lv.VORTEX.stored_params())
     bad = compare(vort, (15,), place_vortex)
     check("落ち葉 (地面の渦): 巻き上げる高さはすぐ反映", not bad, str(bad[:2]))
-    cmds.setAttr(vort + ".dfx_count", 9)
+    setp(vort + ".dfx_count", 9)
     cmds.select(vort)
     run_tool(weather.WeatherUpdateTool)
     check("落ち葉 (地面の渦): 葉の数を変えて「天候を更新」", [len(x) for x in groups(vort)] == [3, 3, 3]
@@ -6030,15 +6072,15 @@ def t54_foot_dust():
         check(u"%s: 位置・向き・大きさ・表示が motion.py と同じ (動いて跳ぶオブジェクト・風)" % tool.label,
               not bad and shown > 10, str((shown, bad[:2])))
     # パラメータをすぐ変えられる (作り直さない)
-    cmds.setAttr(root + ".dfx_swirl", 6.0)
-    cmds.setAttr(root + ".dfx_ground", 1.0)
+    setp(root + ".dfx_swirl", 6.0)
+    setp(root + ".dfx_ground", 1.0)
     v = mu.read_param_values(root, fd.MESH.stored_params())
     pos(cam, 20)
     bad = [i for i, n in enumerate(puffs(root))
            if mo.foot_dust(i, 20, v, at, wd)[2] and not near(cmds.getAttr(n + ".worldMatrix[0]")[12:15],
                                                             mo.foot_dust(i, 20, v, at, wd)[0], 1e-4)]
     check(u"足元の砂煙: 回る速さ・地面の高さはすぐ反映", not bad, str(bad[:3]))
-    cmds.setAttr(root + ".dfx_count", 5)
+    setp(root + ".dfx_count", 5)
     cmds.select(root)
     run_tool(weather.WeatherUpdateTool)
     check(u"足元の砂煙: 塊の数を変えて「天候を更新」", len(puffs(root)) == 5
@@ -6096,7 +6138,7 @@ def t55_composition_guide():
                 for c in range(4):
                     for sq in (0, 1):
                         for k, val in (("guide", g), ("diagonals", d), ("spiral_corner", c), ("spiral_squares", sq)):
-                            cmds.setAttr(root + ".dfx_" + k, val)
+                            setp(root + ".dfx_" + k, val)
                         v = dict(guide=cg.GUIDES[g], diagonals=cg.DIAGONALS[d], spiral_corner=cg.CORNERS[c],
                                  spiral_squares=bool(sq))
                         n += 1
@@ -6107,16 +6149,16 @@ def t55_composition_guide():
     cmds.setAttr("defaultResolution.width", 1920)
     cmds.setAttr("defaultResolution.height", 1080)
     cmds.setAttr("defaultResolution.deviceAspectRatio", 1920 / 1080.0)
-    cmds.setAttr(root + ".dfx_guide", 0)
-    cmds.setAttr(root + ".dfx_distance", 5.0)
-    cmds.setAttr(root + ".dfx_line_width", 4.0)
-    cmds.setAttr(root + ".dfx_color", 1.0, 0.0, 0.0, type="float3")
+    setp(root + ".dfx_guide", 0)
+    setp(root + ".dfx_distance", 5.0)
+    setp(root + ".dfx_line_width", 4.0)
+    setp(root + ".dfx_color", 1.0, 0.0, 0.0, type="float3")
     shape = cmds.listRelatives(cmds.ls(wx.short(root) + "_thirds1", long=True)[0], shapes=True, fullPath=True)[0]
     check(u"構図ガイド: 距離・線の太さ・色はすぐ反映、手前に描く",
           same(visible_lines(), expected(dict(guide=cg.GUIDE_THIRDS)))
           and cmds.getAttr(shape + ".lineWidth") == 4.0 and cmds.getAttr(shape + ".alwaysDrawOnTop")
           and near(cmds.getAttr(shape + ".overrideColorRGB")[0], (1.0, 0.0, 0.0)))
-    cmds.setAttr(root + ".dfx_spiral_corner", 0)   # 右下 (上の繰り返しの最後は左上)
+    setp(root + ".dfx_spiral_corner", 0)   # 右下 (上の繰り返しの最後は左上)
     cmds.setKeyframe(root + ".dfx_guide", time=1, value=0)
     cmds.setKeyframe(root + ".dfx_guide", time=10, value=3)
     pos(cam, 10)
@@ -6126,7 +6168,7 @@ def t55_composition_guide():
           str((cmds.getAttr(root + ".dfx_guide"), len(visible_lines()), cmds.currentTime(query=True))))
     cmds.cutKey(root + ".dfx_guide", clear=True)
     # 使い方のウインドウ (選んだガイドのページから開く)
-    cmds.setAttr(root + ".dfx_guide", 2)
+    setp(root + ".dfx_guide", 2)
     cmds.select(root)
     win = run_tool(cgt.CompositionGuideHelpTool)
     check(u"構図ガイド: 使い方のウインドウが選んだガイドの所で開く",
@@ -6148,6 +6190,124 @@ def t55_composition_guide():
     check(u"構図ガイド: ベイクの「すべて」に入らない", not baked)
 
 
+@section
+def t56_percent_params():
+    """0〜1 の割合: アトリビュートは 0〜100 (_pct)、計算は 0〜1。プリセットは 0〜1。古いルート。ドラッグで値が変わる。"""
+    import io
+    import json
+    from dummy_effect_maker.core import presets
+    from dummy_effect_maker.tools import cloth, _weather as wx, bake
+    from dummy_effect_maker.ui.qt import QtCore, QtGui, QtWidgets
+    from dummy_effect_maker.ui import param_dialog
+    cmds.file(new=True, force=True)
+    cmds.playbackOptions(minTime=1, maxTime=30)
+    cmds.select(cmds.spaceLocator(name="pctSpot")[0])
+    root = cmds.ls(run_tool(cloth.ClothTool, layers=2, divisions=8, opacity=0.3), long=True)[0]
+    params = cloth.KIND.stored_params()
+    shown, inner = root + ".dfx_opacity_pct", root + ".dfx_opacity"
+    check(u"割合: 不透明度 0.3 → アトリビュートは 30 (0〜100・キー可)、計算用の 0〜1 は隠す",
+          abs(cmds.getAttr(shown) - 30.0) < 1e-9 and abs(cmds.getAttr(inner) - 0.3) < 1e-9
+          and cmds.attributeQuery("dfx_opacity_pct", node=root, maximum=True) == [100.0]
+          and cmds.getAttr(shown, keyable=True) and not cmds.getAttr(inner, keyable=True)
+          and not cmds.getAttr(inner, channelBox=True) and mu.param_plug(root, [q for q in params if q.name == "opacity"][0]) == shown)
+    shader = [s_ for s_ in cmds.ls(type="surfaceShader") if s_.startswith(wx.short(root))][0]
+    cmds.setAttr(shown, 60.0)
+    cmds.currentTime(2)
+    check(u"割合: 60 にすると計算には 0.6 (シェーダーの透明度 0.4)",
+          abs(cmds.getAttr(inner) - 0.6) < 1e-9 and abs(cmds.getAttr(shader + ".outTransparencyR") - 0.4) < 1e-6,
+          str(cmds.getAttr(shader + ".outTransparencyR")))
+    check(u"割合: 読むと 0〜1", abs(mu.read_param_values(root, params)["opacity"] - 0.6) < 1e-9)
+    mu.write_param_values(root, params, {"opacity": 0.25})
+    check(u"割合: 0.25 を書くと 25", abs(cmds.getAttr(shown) - 25.0) < 1e-9)
+    cmds.setKeyframe(shown, time=1, value=10.0)
+    cmds.setKeyframe(shown, time=11, value=90.0)
+    cmds.currentTime(11)
+    check(u"割合: キーは 0〜100 の方に打ち、計算も付いてくる", abs(cmds.getAttr(inner) - 0.9) < 1e-9
+          and abs(mu.read_param_values(root, params)["opacity"] - 0.9) < 1e-9
+          and mu.driven_params(root, params) == ["opacity"], str(mu.driven_params(root, params)))
+    cmds.cutKey(shown, clear=True)
+    # プリセットのファイルは 0〜1 のまま (古いプリセットもそのまま読める)
+    tmp = tempfile.mkdtemp()
+    path = os.path.join(tmp, "p.json")
+    cmds.setAttr(shown, 45.0)
+    presets.save_preset(path, cloth.KIND.effect_type, params, mu.read_param_values(root, params))
+    with io.open(path, encoding="utf-8") as f:
+        saved = json.load(f)["params"]["opacity"]
+    loaded = presets.load_preset(path, cloth.KIND.effect_type, params)
+    mu.write_param_values(root, params, {"opacity": 0.8})
+    mu.write_param_values(root, params, loaded)
+    check(u"割合: プリセットには 0.45 で書き、読むと 45 に戻る", abs(saved - 0.45) < 1e-9
+          and abs(cmds.getAttr(shown) - 45.0) < 1e-9, str(saved))
+    # 古い版で作ったルート (_pct が無い): 0〜1 をそのまま使う
+    old = cmds.group(empty=True, name="dfx_oldCloth")
+    mu.mark_effect_root(old, cloth.KIND.effect_type)
+    op = [q for q in params if q.name == "opacity"][0]
+    cmds.addAttr(old, longName="dfx_opacity", attributeType="double", minValue=0, maxValue=1)
+    cmds.setAttr(old + ".dfx_opacity", 0.7)
+    mu.write_param_values(old, [op], {"opacity": 0.4})
+    check(u"割合: 古いルートは 0〜1 のまま読み書き", abs(cmds.getAttr(old + ".dfx_opacity") - 0.4) < 1e-9
+          and abs(mu.read_param_values(old, [op])["opacity"] - 0.4) < 1e-9
+          and mu.param_plug(old, op) == old + ".dfx_opacity")
+    # ベイクしても 0〜100 の値は残る (効かなくなった物だけロック)
+    cmds.select(root)
+    run_tool(bake.BakeTool)
+    check(u"割合: ベイクできる", mu.is_baked(root))
+
+    # 数値の欄: 0〜100 で見せる・左右のドラッグで値が変わる
+    # (本物のマウスと同じく、押した瞬間に Qt が欄へフォーカスを渡す。これで「すぐ文字入力になる」不具合を確かめる)
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from dummy_effect_maker.core import Param
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    win = QtWidgets.QWidget()
+    lay = QtWidgets.QVBoxLayout(win)
+    other = QtWidgets.QLineEdit()
+    w, getter, setter = param_dialog._make_editor(op, 0.45)
+    n, _, _ = param_dialog._make_editor(Param("n", "n", 3, minimum=0, maximum=100, step=1), 3)
+    for x in (other, w, n):
+        lay.addWidget(x)
+    win.show()
+    win.activateWindow()
+    app.processEvents()
+    other.setFocus()
+    setter(0.45)
+    n.setValue(3)
+    check(u"欄: 不透明度 0.45 は 45 と出る (範囲 0〜100)", abs(w.value() - 45.0) < 1e-9
+          and w.maximum() == 100.0 and abs(getter() - 0.45) < 1e-9 and isinstance(w, param_dialog.DragDoubleSpinBox))
+    finished = []
+    w.editingFinished.connect(lambda: finished.append(True))
+
+    def drag(box, dx, mods=QtCore.Qt.NoModifier):
+        edit = box.lineEdit()
+        for kind, x in ((QtCore.QEvent.MouseButtonPress, 0), (QtCore.QEvent.MouseMove, dx),
+                        (QtCore.QEvent.MouseButtonRelease, dx)):
+            if kind == QtCore.QEvent.MouseButtonPress:
+                edit.setFocus(QtCore.Qt.MouseFocusReason)   # 本物のクリックで Qt がすること
+            local = QtCore.QPointF(10 + x, 5)
+            button = QtCore.Qt.NoButton if kind == QtCore.QEvent.MouseMove else QtCore.Qt.LeftButton
+            buttons = QtCore.Qt.NoButton if kind == QtCore.QEvent.MouseButtonRelease else QtCore.Qt.LeftButton
+            ev = QtGui.QMouseEvent(kind, local, QtCore.QPointF(edit.mapToGlobal(local.toPoint())),
+                                   button, buttons, mods)
+            QtWidgets.QApplication.sendEvent(edit, ev)
+            app.processEvents()
+        return edit
+
+    drag(w, 40)
+    check(u"欄: 右へ 40 ピクセルのドラッグで 1 ステップの 1/10 × 40 = 20 増える (文字入力にならない)",
+          abs(w.value() - 65.0) < 1e-6 and finished and not w.hasFocus(), str((w.value(), w.hasFocus())))
+    drag(w, -100, QtCore.Qt.ControlModifier)
+    check(u"欄: 続けてドラッグできる。Ctrl を押しながらだと細かく (左へ 100 ピクセルで 5 減る)",
+          abs(w.value() - 60.0) < 1e-6, str(w.value()))
+    edit = drag(w, 2)
+    check(u"欄: 動かさずにクリックすると値は変わらず、文字で入力できる", abs(w.value() - 60.0) < 1e-6
+          and w.hasFocus() and edit.selectedText() != "")
+    drag(w, 40)
+    check(u"欄: 文字の入力中のドラッグは文字の選択 (値は変わらない)", abs(w.value() - 60.0) < 1e-6)
+    drag(n, 50)
+    check(u"欄: 整数の欄もドラッグで変わる (ステップ 1 → 50 ピクセルで 5)", n.value() == 3 + 5, str(n.value()))
+    win.close()
+    win.deleteLater()
+
+
 SECTIONS = (t01_registry, t02_create_everything, t03_undo_redo, t04_options, t05_errors,
            t06_save_and_cleanup, t07_long_travel_visibility, t08_adjust,
            t09_stretch_and_migration, t10_presets, t11_bake, t12_settings_and_ui,
@@ -6164,7 +6324,7 @@ SECTIONS = (t01_registry, t02_create_everything, t03_undo_redo, t04_options, t05
            t39_weather_custom_texture, t40_explosion, t41_export_shot,
            t42_motion_matches_maya, t43_nuke, t44_lightning, t45_attribute_editor, t46_explosion_single,
            t47_discharge, t48_wisp, t49_cloth, t50_tunnel_lines, t51_electric, t52_presets_all_types, t53_leaves,
-           t54_foot_dust, t55_composition_guide)
+           t54_foot_dust, t55_composition_guide, t56_percent_params)
 for fn in SECTIONS:
     if not ONLY or any(fn.__name__.startswith(o) for o in ONLY):
         fn()

@@ -310,6 +310,9 @@ def cleanup_after_bake(cmds, mu, root):
             continue  # 色などの親は子で判断
         parent = cmds.attributeQuery(attr, node=root, listParent=True)
         check = plug if not parent else root + "." + parent[0]
+        inner = attr[:-len(mu.PERCENT_SUFFIX)]
+        if attr.endswith(mu.PERCENT_SUFFIX) and cmds.attributeQuery(inner, node=root, exists=True):
+            check = root + "." + inner   # 0〜100 の値は、1/100 にした 0〜1 の方の使われ方で判断
         if not cmds.listConnections(check, source=False, destination=True):
             cmds.setAttr(plug, lock=True)
     return removed

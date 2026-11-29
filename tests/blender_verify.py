@@ -1234,7 +1234,7 @@ def b19_tunnel_lines():
     vanish.location = (3.0, 1.5, -20.0)
     root["dfx_roll_speed"] = 4.0      # トンネルが回る (らせん)
     root["dfx_roll"] = 30.0
-    root["dfx_width_start"] = 0.02
+    root["dfx_width_start"] = 2.0     # 0〜100 で持つ (= 0.02)
     v = rt.read_params(root, mt.KIND.stored_params())
     bad = []
     for f in (1, 6, 17, 40):
@@ -1586,6 +1586,54 @@ def b23_composition_guide():
 
 
 @section
+@section
+def b24_percent_params():
+    """0〜1 の割合は、カスタムプロパティ・オプションでは 0〜100。計算には 0〜1 で渡る。古いルートは 0〜1 のまま。"""
+    from dummy_effect_maker.blender.tools import cloth as bc
+    from dummy_effect_maker.tools import cloth as mc
+    new_scene()
+    spot = bpy.data.objects.new("pctSpot", None)
+    bpy.context.scene.collection.objects.link(spot)
+    select(spot)
+    op(bc.ClothTool, layers=2, divisions=8, opacity=0.3)
+    root = bpy.data.objects.get("dfx_cloth1")
+    params = mc.KIND.stored_params()
+    ui_data = root.id_properties_ui("dfx_opacity").as_dict()
+    check(u"割合: 不透明度 0.3 は 30 で持つ (範囲 0〜100)",
+          abs(root["dfx_opacity"] - 30.0) < 1e-6 and ui_data.get("max") == 100.0
+          and "opacity" in list(root[rt.PERCENT_KEY]), str((root["dfx_opacity"], ui_data)))
+    check(u"割合: 読むと 0〜1", abs(rt.read_params(root, params)["opacity"] - 0.3) < 1e-9)
+    mat = bc.layer_objects(root)[0].active_material
+    root["dfx_opacity"] = 60.0
+    bpy.context.scene.frame_set(3)
+    check(u"割合: 60 にするとマテリアルの不透明度は 0.6",
+          abs(mat.node_tree.nodes["dfx_mix"].inputs[0].default_value - 0.6) < 1e-6,
+          str(mat.node_tree.nodes["dfx_mix"].inputs[0].default_value))
+    rt.write_params(root, params, {"opacity": 0.25})
+    check(u"割合: 0.25 を書くと 25", abs(root["dfx_opacity"] - 25.0) < 1e-6)
+    root["dfx_opacity"] = 10.0
+    root.keyframe_insert('["dfx_opacity"]', frame=1)
+    root["dfx_opacity"] = 90.0
+    root.keyframe_insert('["dfx_opacity"]', frame=11)
+    check(u"割合: キーの値も 0〜1 で読む", abs(rt.prop_at(root, "dfx_opacity", 11) - 0.9) < 1e-6
+          and abs(rt.prop_at(root, "dfx_layers", 1) - 2) < 1e-9)
+    # オプションのダイアログ (オペレーターのプロパティ) も 0〜100
+    tool = [t for t in ui._TOOLS if isinstance(t, bc.ClothTool)][0]
+    p = [q for q in tool.params if q.name == "opacity"][0]
+    cat, name = ui.operator_idname(tool).split(".")
+    prop = getattr(getattr(bpy.ops, cat), name).get_rna_type().properties["opacity"]
+    check(u"割合: オプションも 0〜100 (戻すと 0〜1)",
+          prop.hard_max == 100.0 and abs(prop.default - 45.0) < 1e-6
+          and abs(ui._from_prop(p, 45.0) - 0.45) < 1e-9 and abs(ui._to_prop(p, 0.45) - 45.0) < 1e-9,
+          str((prop.hard_max, prop.default)))
+    # 古い版のルート (0〜1 で持っている): そのまま読む
+    del root[rt.PERCENT_KEY]
+    root.animation_data_clear()
+    root["dfx_opacity"] = 0.5
+    check(u"割合: 古いルートは 0〜1 のまま読む", abs(rt.read_params(root, params)["opacity"] - 0.5) < 1e-9
+          and abs(rt.prop_at(root, "dfx_opacity", 1) - 0.5) < 1e-9)
+
+
 def b05_delete_all():
     op(bscene.DeleteAllTool)
     check("全削除: ツールで作った物が全部消える (カメラは残る)",
@@ -1599,7 +1647,7 @@ for fn in (b01_register, b02_vulcan, b03_shockwave, b04_export, b05_delete_all, 
            b11_shakes, b12_export_more, b13_nuke, b14_lightning,
            b15_explosion_single, b16_discharge, b17_wisp,
            b18_cloth, b19_tunnel_lines, b20_electric, b21_leaves, b22_foot_dust,
-           b23_composition_guide):
+           b23_composition_guide, b24_percent_params):
     fn()
 fails = [r for r in RESULTS if not r[1]]
 print("\nSUMMARY: %d passed, %d failed" % (len(RESULTS) - len(fails), len(fails)))

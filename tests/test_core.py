@@ -40,6 +40,25 @@ def test_param_coerce_clamps_and_validates():
     assert col.coerce((2, -1, 0.5)) == (1.0, 0.0, 0.5)
 
 
+def test_ratio_params_are_shown_as_percent():
+    p = Param("op", "op", 0.45, minimum=0.0, maximum=1.0, step=0.05)
+    assert p.percent and p.scale == 100.0
+    assert (p.display_minimum, p.display_maximum, p.display_default) == (0.0, 100.0, 45.0)
+    assert abs(p.display_step - 5.0) < 1e-9 and p.display_decimals == 1
+    assert abs(p.from_display(p.to_display(0.012)) - 0.012) < 1e-12
+    assert Param("r", "r", 0.5, minimum=0.0, maximum=0.95).percent   # 1 未満の上限も割合
+    assert not Param("d", "d", 1.0, minimum=0.0, maximum=2.0).percent
+    assert not Param("n", "n", 1, minimum=0, maximum=1).percent      # 整数
+    assert not Param("o", "o", 0.5, minimum=0.0, maximum=1.0, percent=False).percent
+    assert Param("o", "o", 0.5, minimum=0.0, maximum=1.0, percent=False).to_display(0.5) == 0.5
+    # どのツールでも 0〜1 の小数は 0〜100 で見せる
+    for tool in registry.discover("dummy_effect_maker.tools"):
+        for q in tool.params:
+            if q.kind == "float" and q.minimum is not None and q.maximum is not None \
+                    and 0.0 <= q.minimum and q.maximum <= 1.0:
+                assert q.percent, (tool.label, q.name)
+
+
 def test_discover_finds_tools_without_maya():
     errors = []
     tools = registry.discover("dummy_effect_maker.tools",
@@ -289,6 +308,50 @@ def test_focus_lines_grow_spreads_evenly():
             for c in cycles[1:]:
                 moves[c[0]] = moves.get(c[0], 0) + 1
         assert max(moves.values()) - min(moves.values()) <= 1
+
+
+def _sector_counts(angles, sectors=24):
+    counts = [0] * sectors
+    for a in angles:
+        counts[int(a / (2 * math.pi) * sectors) % sectors] += 1
+    return counts
+
+
+def test_focus_lines_density_noise_thins_out_lines():
+    aspect = 16.0 / 9.0
+    # むら 0 は今までと同じ並び (前の版の集中線を更新しても変わらない)
+    assert focus_lines.line_layout(60, aspect, 3, 0.5, 0.5) == \
+        focus_lines.line_layout(60, aspect, 3, 0.5, 0.5, 0.0, 9)
+    assert focus_lines.grow_schedule(3, 30, 1, 60, 6, aspect, 0.5) == \
+        focus_lines.grow_schedule(3, 30, 1, 60, 6, aspect, 0.5, density_noise=0.0, density_clumps=9)
+    warp = focus_lines.DensityWarp(3, 1.0, 5)
+    us = [k / 500.0 for k in range(500)]
+    angles = [warp(u) for u in us]
+    assert all(0 <= a < 2 * math.pi for a in angles)
+    assert all(b >= a for a, b in zip(angles, angles[1:]))      # 順番は変わらない (重ならない)
+    assert abs(warp(0.0)) < 1e-12 and abs(warp(1.0)) < 1e-12   # 1 周で閉じる
+    # むらを強くするほど、線の多い所と少ない所の差が大きい (本数は同じ)
+    spread = []
+    for amount in (0.0, 0.5, 1.0):
+        lines = focus_lines.line_layout(240, aspect, 3, 0.5, 0.5, amount, 5)
+        assert len(lines) == 240
+        c = _sector_counts([l[0] for l in lines])
+        spread.append((min(c), max(c)))
+    assert spread[0][1] - spread[0][0] <= 2              # むら 0: ほぼ均等
+    assert spread[1][1] - spread[1][0] > spread[0][1] - spread[0][0]
+    assert spread[2][0] <= 1 and spread[2][1] >= 25      # むら 100: ほとんど線が無い所と、密な所
+    # シードとむらの数でむらの形が変わる
+    a = [l[0] for l in focus_lines.line_layout(100, aspect, 3, 0.5, 0.5, 1.0, 5)]
+    assert a != [l[0] for l in focus_lines.line_layout(100, aspect, 4, 0.5, 0.5, 1.0, 5)]
+    assert a != [l[0] for l in focus_lines.line_layout(100, aspect, 3, 0.5, 0.5, 1.0, 12)]
+    # 伸びて移動も、まばらな所はまばらなまま (空いている所を探しても埋まらない)
+    sched = focus_lines.grow_schedule(3, 80, 1, 120, 6, aspect, 0.5, density_noise=1.0, density_clumps=5)
+    moved = [c[1] for cycles in sched for c in cycles]
+    c = _sector_counts(moved)
+    assert min(c) * 8 < max(c), c
+    for cycles in sched:
+        for (_, a, _, _), (_, b, _, _) in zip(cycles, cycles[1:]):
+            assert focus_lines.angle_gap(a, b) >= math.radians(30) - 1e-9
 
 
 def test_focus_lines_angle_gap():

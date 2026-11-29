@@ -142,10 +142,21 @@ def selected_roots(context, effect_types=None):
 
 
 # ---------------------------------------------------------------- パラメータ (カスタムプロパティ)
+PERCENT_KEY = "dfx_percent"   # 0〜100 で持っているパラメータの名前 (無いルートは古い版: 0〜1 のまま)
+
+
+def _percent_names(root):
+    return set(root.get(PERCENT_KEY, ()))
+
+
 def add_params(root, params, values, live):
+    """0〜1 の割合 (Param.percent) は 0〜100 で持つ (サイドバーで扱いやすいように)。"""
+    pct = _percent_names(root)
     for p in params:
         key = PARAM_PREFIX + p.name
         value = values[p.name]
+        if p.percent:
+            pct.add(p.name)
         if p.kind == "color":
             root[key] = [float(c) for c in value]
         elif p.kind in ("str", "file", "choice"):
@@ -155,16 +166,20 @@ def add_params(root, params, values, live):
         elif p.kind == "int":
             root[key] = int(value)
         else:
-            root[key] = float(value)
+            root[key] = float(p.to_display(value))
         ui = root.id_properties_ui(key)
         kw = {"description": (p.tooltip or p.label)}
         if p.kind in ("int", "float"):
             if p.minimum is not None:
-                kw["min"] = p.minimum
-                kw["soft_min"] = p.minimum
+                kw["min"] = p.display_minimum
+                kw["soft_min"] = p.display_minimum
             if p.maximum is not None:
-                kw["max"] = p.maximum
-                kw["soft_max"] = p.maximum
+                kw["max"] = p.display_maximum
+                kw["soft_max"] = p.display_maximum
+            if p.kind == "float":
+                kw["precision"] = min(p.display_decimals, 6)
+                if p.step is not None:   # ドラッグ・矢印で動く量 (1/100 単位)
+                    kw["step"] = max(1, int(round(p.display_step * 100)))
         if p.kind == "color":
             kw.update(subtype="COLOR", min=0.0, max=1.0)
         try:
@@ -172,11 +187,13 @@ def add_params(root, params, values, live):
         except TypeError:
             pass
     root["dfx_live"] = list(live)
+    root[PERCENT_KEY] = sorted(pct)
 
 
 def read_params(root, params):
     """ルートの値 (無い・壊れた値は既定値)。Maya 版の read_param_values と同じ。"""
     out = {}
+    pct = _percent_names(root)
     for p in params:
         key = PARAM_PREFIX + p.name
         if key not in root:
@@ -185,6 +202,8 @@ def read_params(root, params):
         value = root[key]
         if p.kind == "color":
             value = tuple(value)
+        elif p.name in pct:
+            value = p.from_display(value)
         try:
             out[p.name] = p.coerce(value)
         except (TypeError, ValueError):
@@ -193,9 +212,12 @@ def read_params(root, params):
 
 
 def write_params(root, params, values):
+    pct = _percent_names(root)
     for p in params:
         if p.name in values:
             v = values[p.name]
+            if p.name in pct:
+                v = float(p.to_display(v))
             root[PARAM_PREFIX + p.name] = list(v) if p.kind == "color" else v
 
 
@@ -257,12 +279,20 @@ def matrix_world_at(obj, frame):
 
 
 def prop_at(obj, key, frame):
-    """カスタムプロパティ obj[key] の frame の値 (キーがあればキーから)。"""
+    """カスタムプロパティ obj[key] の frame の値 (キーがあればキーから)。
+
+    0〜100 で持っている割合のパラメータは 0〜1 に直して返す (read_params と同じ)。
+    """
     path = '["%s"]' % key
+    value = obj.get(key)
     for fc in _fcurves(obj):
         if fc.data_path == path and fc.array_index == 0:
-            return fc.evaluate(frame)
-    return obj.get(key)
+            value = fc.evaluate(frame)
+            break
+    if (value is not None and key.startswith(PARAM_PREFIX)
+            and key[len(PARAM_PREFIX):] in _percent_names(obj)):
+        value = value / 100.0
+    return value
 
 
 # ---------------------------------------------------------------- 毎フレームの更新

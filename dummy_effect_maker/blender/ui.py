@@ -38,12 +38,15 @@ def _prop(p):
         if p.maximum is not None:
             kw["max"] = int(p.maximum)
         return bpy.props.IntProperty(default=int(p.default), **kw)
-    if p.kind == "float":
+    if p.kind == "float":   # 0〜1 の割合は 0〜100 で見せる (_from_prop / _to_prop で戻す)
         if p.minimum is not None:
-            kw["min"] = float(p.minimum)
+            kw["min"] = float(p.display_minimum)
         if p.maximum is not None:
-            kw["max"] = float(p.maximum)
-        return bpy.props.FloatProperty(default=float(p.default), precision=min(p.decimals, 6), **kw)
+            kw["max"] = float(p.display_maximum)
+        if p.step is not None:
+            kw["step"] = max(1, int(round(p.display_step * 100)))
+        return bpy.props.FloatProperty(default=float(p.display_default),
+                                       precision=min(p.display_decimals, 6), **kw)
     if p.kind == "choice":
         items = [(str(i), c, "") for i, c in enumerate(p.choices)]
         return bpy.props.EnumProperty(items=items, default=str(p.choices.index(p.default)), **kw)
@@ -60,12 +63,16 @@ def _from_prop(p, value):
         return p.choices[int(value)]
     if p.kind == "color":
         return tuple(value)
+    if p.kind == "float":
+        return p.from_display(value)
     return value
 
 
 def _to_prop(p, value):
     if p.kind == "choice":
         return str(p.choices.index(value))
+    if p.kind == "float":
+        return p.to_display(value)
     return value
 
 

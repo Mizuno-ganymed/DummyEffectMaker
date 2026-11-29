@@ -194,7 +194,7 @@ def l02_focus_create():
           len(drv) == 4 and all(d.is_simple_expression and d.is_valid for d in drv))
     goto(1)
     v = rt.read_params(root, mfl.stored_params())
-    layout = mfl.line_layout(24, aspect(), v["seed"], v["length_random"], v["thickness_random"])
+    layout = mfl.line_layout(24, aspect(), v["seed"], v["length_random"], v["thickness_random"], v["density_noise"], v["density_clumps"])
     angles = [l[0] for l in layout]
     thick = [l[3] for l in layout]
     bad = focus_mismatch(lines, v, (0.0, 0.0), (0.3, 0.3), angles, [1.0] * 24, thick)
@@ -249,12 +249,12 @@ def l02_focus_create():
     check("集中線: 円を動かすと (フレームを変えなくても) 付いてくる", not bad, str(bad[:2]))
 
     # すぐ反映: 長さ・太さ・先端の形・色・距離
-    root["dfx_length"] = 0.5
-    root["dfx_thickness"] = 0.05
+    root["dfx_length"] = 50.0      # 割合は 0〜100 で持つ (= 0.5)
+    root["dfx_thickness"] = 5.0
     root["dfx_tip_shape"] = mfl.TIP_ROUND
-    root["dfx_tip_width"] = 0.6
+    root["dfx_tip_width"] = 60.0
     root["dfx_color"] = (1.0, 0.0, 0.0)
-    root["dfx_opacity"] = 0.4
+    root["dfx_opacity"] = 40.0
     root["dfx_distance"] = 3.0
     goto(7)
     v = rt.read_params(root, mfl.stored_params())
@@ -323,10 +323,25 @@ def l02_focus_create():
     lines = bfl.part(root, bfl.LINES_PART)
     goto(2)
     v = rt.read_params(root, mfl.stored_params())
-    layout = mfl.line_layout(10, aspect(), v["seed"], v["length_random"], v["thickness_random"])
+    layout = mfl.line_layout(10, aspect(), v["seed"], v["length_random"], v["thickness_random"], v["density_noise"], v["density_clumps"])
     bad = focus_mismatch(lines, v, (0.1, -0.1), (0.3, 0.3), [l[0] for l in layout], [l[2] for l in layout],
                          [l[3] for l in layout])
     check("更新後も Maya 版と同じ形", not bad, str(bad[:2]))
+    check("密度のむら: 既定は 50 (むらの数 8)", abs(root["dfx_density_noise"] - 50.0) < 1e-9
+          and root["dfx_density_clumps"] == 8 and abs(v["density_noise"] - 0.5) < 1e-9)
+
+    # 前の版の集中線 (むらのプロパティが無い): 更新すると 0 で足し、並びは前のまま
+    del root["dfx_density_noise"]
+    del root["dfx_density_clumps"]
+    op(bscene.UpdateEffectsTool)
+    lines = bfl.part(root, bfl.LINES_PART)
+    goto(2)
+    v = rt.read_params(root, mfl.stored_params())
+    layout = mfl.line_layout(10, aspect(), v["seed"], v["length_random"], v["thickness_random"])
+    bad = focus_mismatch(lines, v, (0.1, -0.1), (0.3, 0.3), [l[0] for l in layout], [l[2] for l in layout],
+                         [l[3] for l in layout])
+    check("古い集中線: 更新でむら 0 が足され、並びは前のまま", root.get("dfx_density_noise") == 0.0
+          and "density_noise" in list(root[rt.PERCENT_KEY]) and not bad, str(bad[:2]))
 
 
 @section
@@ -339,7 +354,7 @@ def l03_focus_motion():
     root = bpy.data.objects.get("dfx_focusLines1")
     lines = bfl.part(root, bfl.LINES_PART)
     v = rt.read_params(root, mfl.stored_params())
-    layout = mfl.line_layout(16, aspect(), v["seed"], v["length_random"], v["thickness_random"])
+    layout = mfl.line_layout(16, aspect(), v["seed"], v["length_random"], v["thickness_random"], v["density_noise"], v["density_clumps"])
     angles, thick = [l[0] for l in layout], [l[3] for l in layout]
     times = mfl._frames(1, 60, 2)
     bad, tips = [], {}
@@ -357,9 +372,9 @@ def l03_focus_motion():
     root = bpy.data.objects.get("dfx_focusLines2")
     lines = bfl.part(root, bfl.LINES_PART)
     v = rt.read_params(root, mfl.stored_params())
-    layout = mfl.line_layout(12, aspect(), v["seed"], v["length_random"], v["thickness_random"])
+    layout = mfl.line_layout(12, aspect(), v["seed"], v["length_random"], v["thickness_random"], v["density_noise"], v["density_clumps"])
     thick = [l[3] for l in layout]
-    sched = mfl.grow_schedule(v["seed"], 12, 1, 60, 6, aspect(), v["length_random"])
+    sched = mfl.grow_schedule(v["seed"], 12, 1, 60, 6, aspect(), v["length_random"], density_noise=v["density_noise"], density_clumps=v["density_clumps"])
     bad, state = [], {}
     for f in (1, 2, 4, 7, 12, 33, 60):
         goto(f)
@@ -490,7 +505,7 @@ def l04_speed_lines():
     # すぐ反映: 速さ・長さ・太さ・距離
     root["dfx_speed"] = 0.5
     root["dfx_length"] = 1.5
-    root["dfx_width_mid"] = 0.03
+    root["dfx_width_mid"] = 3.0     # 0〜100 (= 0.03)
     root["dfx_length_random"] = 0.0
     root["dfx_distance"] = 2.0
     goto(15)

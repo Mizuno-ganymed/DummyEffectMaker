@@ -95,7 +95,7 @@ def create(cmds, mu, root, v, camera=None, target=None):
     # キーは打てるが、反映は「風を更新」なので表示名に「(更新)」を付ける
     for p in KIND.stored_params():
         if p.name in LIVE_PARAMS:
-            cmds.addAttr("%s.%s%s" % (root, mu.PARAM_PREFIX, p.name), edit=True,
+            cmds.addAttr(mu.param_plug(root, p), edit=True,
                          niceName=p.label + mu.REBUILD_SUFFIX)
 
 

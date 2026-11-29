@@ -14,13 +14,20 @@ class Param(object):
         kind="choice" : choices にリストを渡す。値は選択肢の文字列
         kind="color"  : default に (r, g, b) 0.0-1.0 のタプル
         kind="file"   : ファイルのパス (文字列)。ダイアログに「参照...」ボタンが付く
+
+    0〜1 の割合 (float で minimum が 0 以上、maximum が 1 以下) は、画面・アトリビュート・
+    カスタムプロパティでは 100 倍の 0〜100 で見せる (scale = 100)。
+    default / minimum / maximum / step と、ツールの計算・プリセット・書き出しの値は 0〜1 のまま。
+    画面の値との変換は to_display / from_display。percent=False で 100 倍しない。
     """
+
+    PERCENT = 100.0
 
     KINDS = ("bool", "int", "float", "str", "choice", "color", "file")
 
     def __init__(self, name, label, default, kind=None, minimum=None,
                  maximum=None, step=None, decimals=3, choices=None,
-                 tooltip=""):
+                 tooltip="", percent=None):
         self.name = name
         self.label = label
         self.default = default
@@ -35,6 +42,45 @@ class Param(object):
         self.decimals = decimals
         self.choices = list(choices or [])
         self.tooltip = tooltip
+        if percent is None:
+            percent = (self.kind == "float" and minimum is not None and maximum is not None
+                       and 0.0 <= minimum < maximum <= 1.0)
+        self.scale = self.PERCENT if percent else 1.0
+
+    # ------------------------------------------------ 画面の値 (0〜1 の割合は 0〜100)
+    @property
+    def percent(self):
+        return self.scale != 1.0
+
+    def to_display(self, value):
+        return value * self.scale if self.percent else value
+
+    def from_display(self, value):
+        return value / self.scale if self.percent else value
+
+    def _shown(self, value):
+        return None if value is None else self.to_display(value)
+
+    @property
+    def display_minimum(self):
+        return self._shown(self.minimum)
+
+    @property
+    def display_maximum(self):
+        return self._shown(self.maximum)
+
+    @property
+    def display_step(self):
+        return self._shown(self.step)
+
+    @property
+    def display_default(self):
+        return self.to_display(self.default) if self.kind in ("int", "float") else self.default
+
+    @property
+    def display_decimals(self):
+        """小数の桁 (100 倍すると 2 桁減る。最低 1 桁)。"""
+        return max(1, self.decimals - 2) if self.percent else self.decimals
 
     @staticmethod
     def _infer_kind(default):

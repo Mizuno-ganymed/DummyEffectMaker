@@ -283,6 +283,12 @@ class FocusLinesTool(BaseTool):
 
 # ---------------------------------------------------------------- 構築
 def build(root, v):
+    # 前の版で作った集中線 (むらのプロパティが無い): 見た目が変わらない値で足す
+    missing = [p for p in mfl.stored_params() if rt.PARAM_PREFIX + p.name not in root]
+    if missing:
+        add = dict((p.name, mfl.OLD_DEFAULTS.get(p.name, v[p.name])) for p in missing)
+        rt.add_params(root, missing, add, mfl.LIVE_PARAMS)
+        v = dict(v, **add)
     cam = camera_of(root)
     if cam is None:
         cam = choose_camera(u"集中線")
@@ -302,7 +308,8 @@ def build(root, v):
 
     # 線ごとの値 (Maya 版の線のアトリビュートと同じ)
     aspect = render_aspect()
-    layout = mfl.line_layout(count, aspect, v["seed"], v["length_random"], v["thickness_random"])
+    layout = mfl.line_layout(count, aspect, v["seed"], v["length_random"], v["thickness_random"],
+                             v["density_noise"], v["density_clumps"])
     lines["dfx_angle"] = [a for a, _, _, _ in layout]       # ラジアン
     lines["dfx_len"] = [l for _, _, l, _ in layout]
     lines["dfx_thick"] = [t for _, _, _, t in layout]
@@ -319,7 +326,8 @@ def build(root, v):
         lines["dfx_flicker"] = flat
     elif motion == mfl.MOTION_GROW:
         g = int(v["grow_frames"])
-        sched = mfl.grow_schedule(v["seed"], count, start, end, g, aspect, v["length_random"])
+        sched = mfl.grow_schedule(v["seed"], count, start, end, g, aspect, v["length_random"],
+                                  density_noise=v["density_noise"], density_clumps=v["density_clumps"])
         lines["dfx_grow_frames"] = g
         lines["dfx_grow_n"] = [len(c) for c in sched]
         lines["dfx_grow_t"] = [float(t) for c in sched for t, _, _, _ in c]

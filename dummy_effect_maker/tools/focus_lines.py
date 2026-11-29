@@ -64,8 +64,10 @@ CREATE_PARAMS = ("focus_radius",)
 FOCUS_DEFAULT_RADIUS = 0.3
 LIVE_PARAMS = ("length", "thickness", "tip_shape", "tip_width", "overscan",
                "color", "opacity", "distance")
-REBUILD_PARAMS = ("count", "length_random", "thickness_random", "seed",
-                  "motion", "grow_frames", "flicker_interval")
+REBUILD_PARAMS = ("count", "length_random", "thickness_random", "density_noise", "density_clumps",
+                  "seed", "motion", "grow_frames", "flicker_interval")
+# 前の版で作った集中線 (このアトリビュートが無い) を更新する時の値 (見た目が変わらないように)
+OLD_DEFAULTS = {"density_noise": 0.0}
 
 TIP_SHARP = u"とがる"
 TIP_ROUND = u"丸い"
@@ -127,16 +129,71 @@ def line_geometry(angle, aspect, center, radius, length):
             (center[0] + c * tip, center[1] + s * tip))
 
 
-def line_layout(count, aspect, seed, length_random, thickness_random):
+DENSITY_SAMPLES = 720     # 密度の表の細かさ (全周)
+DENSITY_CONTRAST = 5.0    # 密度 = exp(これ × むら × (ノイズ - 1))。むら 1 で一番まばらな所は密な所の約 1/150
+
+
+class DensityWarp(object):
+    """全周の「均等な位置」u (0〜1) → 角度 (ラジアン)。ノイズの密度 d(角度) が高い所ほど線が集まる。
+
+    d = exp(5 × amount × (n - 1))   (n は全周で clumps 個の山谷がある、なめらかな乱数。一番低い所 0・高い所 1)
+    amount = 0 なら u × 2π そのまま (今までと同じ並び)。大きいほど谷が深く、谷の線が間引かれる
+    (一番まばらな所は密な所の、むら 0.25 で約 1/3.5、0.5 で約 1/12、1 で約 1/150)。
+    線の並べ方 (均等に散らす・空いている所を探す) は u の上で行い、最後に角度に直す。
+    """
+
+    def __init__(self, seed, amount, clumps):
+        self.amount = max(0.0, min(1.0, float(amount)))
+        self.cdf = None
+        if self.amount <= 0.0:
+            return
+        rng = random.Random("%s-density" % seed)
+        n = max(2, int(clumps))
+        knots = [rng.random() for _ in range(n)]
+        lo, hi = min(knots), max(knots)
+        knots = [(k - lo) / (hi - lo) if hi > lo else 0.5 for k in knots]   # 一番低い山 0・高い山 1 に揃える
+        gamma = DENSITY_CONTRAST * self.amount
+        dens = []
+        for k in range(DENSITY_SAMPLES):
+            x = float(k) / DENSITY_SAMPLES * n
+            i = int(math.floor(x))
+            f = x - i
+            f = f * f * (3.0 - 2.0 * f)
+            v = knots[i % n] + (knots[(i + 1) % n] - knots[i % n]) * f
+            dens.append(math.exp(gamma * (v - 1.0)))
+        total = sum(dens)
+        cdf, acc = [0.0], 0.0
+        for d in dens:
+            acc += d / total
+            cdf.append(acc)
+        cdf[-1] = 1.0
+        self.cdf = cdf
+
+    def __call__(self, u):
+        """u (0〜1。範囲外は 1 周回す) → 角度 0〜2π。"""
+        u = u % 1.0
+        if self.cdf is None:
+            return 2.0 * math.pi * u
+        cdf = self.cdf
+        k = min(max(1, bisect.bisect_right(cdf, u)) - 1, DENSITY_SAMPLES - 1)
+        span = cdf[k + 1] - cdf[k]
+        f = (u - cdf[k]) / span if span > 0 else 0.0
+        return 2.0 * math.pi * (k + f) / DENSITY_SAMPLES
+
+
+def line_layout(count, aspect, seed, length_random, thickness_random, density_noise=0.0,
+                density_clumps=5):
     """各線の (角度, 画面の端までの距離, 長さの倍率, 太さの倍率)。
 
     角度は全周を count 等分した区間の中でランダム (偏りなく、でも規則的すぎない)。
+    density_noise > 0 なら、その等分をノイズの密度でゆがめる (DensityWarp。密な所とまばらな所ができる)。
     線の先端は 端までの距離 × (1 - 線の長さ × 長さの倍率) の位置に来る。
     """
     rng = random.Random(seed)
+    warp = DensityWarp(seed, density_noise, density_clumps)
     lines = []
     for i in range(count):
-        angle = 2.0 * math.pi * (i + rng.random()) / count
+        angle = warp((i + rng.random()) / count)
         length = 1.0 - length_random * rng.random()
         thickness = 1.0 - thickness_random * rng.random()
         lines.append((angle, edge_distance(angle, aspect), length, thickness))
@@ -159,7 +216,8 @@ def _nearest_gap(sorted_angles, angle):
 
 
 def grow_schedule(seed, count, start, end, grow_frames, aspect, length_random,
-                  min_move=MIN_MOVE_ANGLE, candidates=GROW_CANDIDATES):
+                  min_move=MIN_MOVE_ANGLE, candidates=GROW_CANDIDATES, density_noise=0.0,
+                  density_clumps=5):
     """伸びて移動: 線ごとの [(開始フレーム, 角度, 端までの距離, 長さの倍率), ...] のリスト。
 
     均等に散らすため、全部の線をまとめて決める:
@@ -170,8 +228,14 @@ def grow_schedule(seed, count, start, end, grow_frames, aspect, length_random,
         min_move 未満のものを除いて、今出ているほかの線から一番離れた候補を選ぶ
         (空いている所から優先的に出る。ランダムさは残る)
     最初の 1 回は start 以前に始まることがある (start の時点で伸びている途中から)。
+    density_noise > 0 なら、場所選びは「均等な位置」(u × 2π) の上で行い、角度は DensityWarp で決める
+    (空いている所を探しても、まばらな所はまばらなまま)。
     """
     rng = random.Random("%s-grow" % seed)
+    warp = DensityWarp(seed, density_noise, density_clumps)
+
+    def angle_of(a):   # current / occupied (u × 2π) → 角度 (density_noise = 0 ならそのまま)
+        return a if warp.cdf is None else warp(a / (2.0 * math.pi))
     s0 = int(math.floor(start))
     phases = [i % grow_frames for i in range(count)]
     rng.shuffle(phases)
@@ -180,7 +244,7 @@ def grow_schedule(seed, count, start, end, grow_frames, aspect, length_random,
         return 1.0 - length_random * rng.random()
 
     current = [2.0 * math.pi * (i + rng.random()) / count for i in range(count)]
-    schedules = [[(s0 - phases[i], a, edge_distance(a, aspect), length())]
+    schedules = [[(s0 - phases[i], angle_of(a), edge_distance(angle_of(a), aspect), length())]
                  for i, a in enumerate(current)]
     next_start = [s0 - phases[i] + grow_frames for i in range(count)]
     occupied = sorted(current)
@@ -194,10 +258,11 @@ def grow_schedule(seed, count, start, end, grow_frames, aspect, length_random,
             occupied.remove(current[i])
         for i in movers:
             prev = current[i]
+            prev_angle = angle_of(prev)
             best, best_gap = None, -1.0
             for _ in range(candidates):
                 a = 2.0 * math.pi * rng.random()
-                if angle_gap(a, prev) < min_move:
+                if angle_gap(angle_of(a), prev_angle) < min_move:
                     continue
                 gap = _nearest_gap(occupied, a)
                 if gap > best_gap:
@@ -206,7 +271,8 @@ def grow_schedule(seed, count, start, end, grow_frames, aspect, length_random,
                 best = (prev + math.pi) % (2.0 * math.pi)
             current[i] = best
             bisect.insort(occupied, best)
-            schedules[i].append((t, best, edge_distance(best, aspect), length()))
+            angle = angle_of(best)
+            schedules[i].append((t, angle, edge_distance(angle, aspect), length()))
             next_start[i] = t + grow_frames
         t += 1
     return schedules
@@ -256,6 +322,12 @@ class FocusLinesTool(BaseTool):
         Param("length_random", u"長さのばらつき", 0.5, minimum=0.0, maximum=1.0, step=0.1,
               tooltip=u"0 で全部同じ長さ。1 で 0 〜「線の長さ」までばらつく"),
         Param("thickness_random", u"太さのばらつき", 0.5, minimum=0.0, maximum=1.0, step=0.1),
+        Param("density_noise", u"密度のむら", 0.5, minimum=0.0, maximum=1.0, step=0.1,
+              tooltip=u"ノイズで、線が密な所とまばらな所を作る (まばらな所は線が間引かれる)。\n"
+                      u"0 で全周に均等。100 でまばらな所はほとんど線が無くなる。本数は変わらない"),
+        Param("density_clumps", u"むらの数", 8, minimum=2, maximum=32,
+              tooltip=u"一周の中の、密な所とまばらな所の数の目安。大きいほど細かいむら。\n"
+                      u"むらの形は乱数シードで変わる"),
         Param("seed", u"乱数シード", 1, minimum=0, maximum=99999,
               tooltip=u"変えると線の並びが変わる"),
         Param("motion", u"動き", MOTION_GROW, kind="choice",
@@ -324,6 +396,9 @@ def rebuild_effects(cmds, mu, ctx, roots, overrides=None):
         jobs.append((root, find_camera(cmds, root)))
     for root, camera in jobs:
         values = mu.read_param_values(root, params)
+        for name, old in OLD_DEFAULTS.items():   # 前の版の集中線は、見た目を変えない値で足す
+            if not cmds.attributeQuery(mu.PARAM_PREFIX + name, node=root, exists=True):
+                values[name] = old
         driven = mu.driven_params(root, params) if overrides else []
         if overrides:
             values.update((k, v) for k, v in overrides.items() if k not in driven)
@@ -523,14 +598,15 @@ if ({r}.dfx_tip_shape == 1) $k = clamp(0.01, 1, {r}.dfx_tip_width);
     # --- 線を並べる (配置の角度だけ使う。端までの距離はエクスプレッションが毎フレーム計算)
     aspect = cmds.getAttr("defaultResolution.deviceAspectRatio") or 1.0
     layout = line_layout(v["count"], aspect, v["seed"], v["length_random"],
-                         v["thickness_random"])
+                         v["thickness_random"], v["density_noise"], v["density_clumps"])
     motion = v["motion"]
     start = cmds.playbackOptions(query=True, minTime=True)
     end = cmds.playbackOptions(query=True, maxTime=True)
     flicker_times = (_frames(start, end, v["flicker_interval"])
                      if motion == MOTION_FLICKER else [])
     schedules = (grow_schedule(v["seed"], v["count"], start, end, v["grow_frames"],
-                               aspect, v["length_random"])
+                               aspect, v["length_random"], density_noise=v["density_noise"],
+                               density_clumps=v["density_clumps"])
                  if motion == MOTION_GROW else None)
     groups = []
     for name in ("_lines", "_tails", "_tips"):

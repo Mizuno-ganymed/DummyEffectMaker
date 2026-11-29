@@ -27,6 +27,13 @@
 - Blender は Z が上。motion.py に渡す前に `mo.yup_vector` / `_wx.yup(matrix)` で Y が上に直す
 - `catalog.py` … 全部の種類の一覧 (書き出し・アトリビュートエディタ・プリセットが使う)
 - パラメータはルートのカスタムアトリビュート `dfx_<名前>` (Blender はカスタムプロパティ)。種類は `dfxEffectType`
+- **0〜1 の割合は画面で 0〜100** (`Param.percent`。float で 0 ≤ minimum < maximum ≤ 1 なら自動)。Param の既定値・範囲、
+  ツールの計算 (`v`)・プリセット・書き出しは 0〜1 のまま。変換は `to_display` / `from_display`
+  - Maya: 見せる・キーを打つのは `dfx_<名前>_pct` (0〜100)。unitConversion で 1/100 にした隠しの `dfx_<名前>` を MEL・シェーダーが読む。
+    値の読み書きは `mu.read_param_values` / `write_param_values` / `param_plug` を通す (`dfx_<名前>` に直接 setAttr できない)。
+    テストでは `setp(plug, 0〜1 の値)` を使う
+  - Blender: カスタムプロパティを 0〜100 で持ち、`rt.read_params` / `rt.prop_at` が 0〜1 に直す (`dfx_percent` に名前の一覧。
+    無いルートは古い版で 0〜1 のまま)
 - パラメータの保存・読み込みは全部の種類で共通 (`tools/preset.py`。アトリビュートエディタの「保存」「読み込み」から)
 
 ### 新しいエフェクトを足す時に触る所
@@ -47,6 +54,7 @@
 | Maya 版 (全部) | `PYTHONIOENCODING=utf-8 "C:/Program Files/Autodesk/Maya2027/bin/mayapy.exe" tests/maya_verify.py` | 約 10 分 |
 | Maya 版 (一部) | 上の最後に節の名前の始まりを付ける (例: `t53 t45_`) | — |
 | Blender 版 | `"C:/Program Files/Blender Foundation/Blender 5.1/blender.exe" -b --factory-startup --python tests/blender_verify.py -- <リポジトリ>` | 約 1 分 |
+| Blender 版 (集中線・スピードライン) | 上の `blender_verify.py` を `blender_verify_lines.py` に | 約 1 分 |
 
 - 長いテスト (Maya の全部) はバックグラウンドで動かす
 - 変更したら、少なくとも単体と、関係する Maya の節・Blender を通してから渡す。最後に Maya の全部も通す
