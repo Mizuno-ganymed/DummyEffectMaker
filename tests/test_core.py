@@ -327,6 +327,15 @@ def test_focus_lines_defaults():
                  "motion": focus_lines.MOTION_GROW, "grow_frames": 3, "flicker_interval": 1}
 
 
+def test_tab_notes():
+    """タブの一番上の説明 (tab_notes.py)。今はカメラタブだけ。タブ名はツールのタブと同じ。"""
+    from dummy_effect_maker import tab_notes
+    assert tab_notes.note(u"カメラ") == u"カメラを選択して、エフェクトを選択してください。"
+    assert tab_notes.note(u"射撃") == u""
+    tabs = set(t.tab for t in registry.discover("dummy_effect_maker.tools"))
+    assert set(tab_notes.TAB_NOTES) <= tabs
+
+
 def test_tunnel_lines_defaults():
     """スピードライン (トンネル) の既定値 (ユーザーのプリセット Tunnel _Line_def.json と同じ)。"""
     from dummy_effect_maker.tools import tunnel_lines

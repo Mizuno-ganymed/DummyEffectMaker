@@ -4,6 +4,7 @@ from __future__ import absolute_import
 
 import traceback
 
+from .. import tab_notes
 from ..core import ToolContext, ToolError, execute
 from ..core import registry
 from .attribute_editor import AttributeEditor
@@ -34,6 +35,7 @@ class MainWindow(QtWidgets.QMainWindow):
         # 上部のタブ: ツールの tab ごと (ツール / カメラ ...)
         self.tabs = QtWidgets.QTabWidget()
         self.tool_areas = {}  # タブ名 → ボタンを並べるウィジェット
+        self.tab_notes = {}   # タブ名 → タブの一番上の説明 (tab_notes.py。無いタブは入らない)
         self.menus = {}       # メニュー名 → QMenu (シーン / 開発)
         # 環境設定はシーン メニューから開く小さなウインドウ
         self.settings_dialog = SettingsDialog(log=self.log, parent=self)
@@ -114,6 +116,14 @@ class MainWindow(QtWidgets.QMainWindow):
         for tab, tab_tools in registry.group_by_tab(self.tools):
             area = QtWidgets.QWidget()
             layout = QtWidgets.QVBoxLayout(area)
+            text = tab_notes.note(tab)
+            if text:   # タブの説明 (最初のグループの上)
+                label = QtWidgets.QLabel(text)
+                label.setObjectName("dfxTabNote")
+                label.setWordWrap(True)
+                label.setStyleSheet("QLabel#dfxTabNote { color: #e8d48a; padding: 4px 2px; }")
+                layout.addWidget(label)
+                self.tab_notes[tab] = label
             for category, tools in registry.group_by_category(tab_tools):
                 box = QtWidgets.QGroupBox(category)
                 box_layout = QtWidgets.QVBoxLayout(box)

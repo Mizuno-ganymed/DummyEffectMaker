@@ -24,6 +24,7 @@
   - 粒は `wx.chunked_expressions` で 10 個ずつのエクスプレッション。出力は `wx.mel_store_transform`
     ($p / 正規直交の $X $Y $Z / $S / $vis)
 - `dummy_effect_maker/composition.py` … 構図ガイドの線と使い方の文章 (Maya / Blender / 使い方のウインドウで共通。画面の (u, v) で書く)
+- `dummy_effect_maker/tab_notes.py` … タブの一番上に出す説明 (タブ名 → 文。ランチャーと Blender のサイドバーで共通)。タブに説明を足す時はここだけ
 - Blender は Z が上。motion.py に渡す前に `mo.yup_vector` / `_wx.yup(matrix)` で Y が上に直す
 - `catalog.py` … 全部の種類の一覧 (書き出し・アトリビュートエディタ・プリセットが使う)
 - パラメータはルートのカスタムアトリビュート `dfx_<名前>` (Blender はカスタムプロパティ)。種類は `dfxEffectType`

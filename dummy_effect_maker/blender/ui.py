@@ -131,7 +131,14 @@ def _make_operator(tool):
 
 
 def _make_tab_panel(index, tab, tools):
+    from .. import tab_notes
+
     def draw(self, context):
+        text = tab_notes.note(tab)
+        if text:   # タブの説明 (Maya のランチャーと同じ。最初のグループの上)
+            col = self.layout.column(align=True)
+            for i, line in enumerate(text.split("\n")):
+                col.label(text=line, icon="INFO" if i == 0 else "BLANK1")
         for category, cat_tools in registry.group_by_category(tools):
             box = self.layout.box()
             box.label(text=category)

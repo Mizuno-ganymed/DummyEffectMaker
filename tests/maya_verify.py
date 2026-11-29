@@ -799,6 +799,17 @@ def t12_settings_and_ui():
                u"スピードライン", u"スピードラインを更新", u"スピードライン (トンネル)", u"スピードライン (トンネル) を更新",
                u"画ぶれ", u"画ぶれを更新",
                u"手ブレ", u"手ブレを更新"], str(cam_buttons))
+        area = win.tool_areas[u"カメラ"]
+        first = area.layout().itemAt(0).widget()
+        note = win.tab_notes.get(u"カメラ")
+        check("UI: カメラ タブの一番上 (構図ガイドの上) に説明",
+              note is not None and first is note
+              and note.text() == u"カメラを選択して、エフェクトを選択してください。"
+              and isinstance(area.layout().itemAt(1).widget(), QtWidgets.QGroupBox)
+              and area.layout().itemAt(1).widget().title() == u"構図ガイド", str(first))
+        check("UI: 説明の無いタブには出さない (後から tab_notes.py に足す)",
+              set(win.tab_notes) == set(k for k in win.tool_areas if k in __import__(
+                  "dummy_effect_maker.tab_notes", fromlist=["x"]).TAB_NOTES), str(list(win.tab_notes)))
         boxes = [b.title() for b in win.tool_areas[u"射撃"].findChildren(QtWidgets.QGroupBox)]
         buttons = [b.text() for b in win.tool_areas[u"射撃"].findChildren(QtWidgets.QPushButton)]
         check("UI: 射撃 タブは追尾弾・バルカン砲・エネルギー弾の項目 (ベイク・全削除はメニューへ移動)",
