@@ -50,6 +50,11 @@ class DeleteSelectedEffectsTool(BaseTool):
     def run(self, ctx, **v):
         import bpy
         roots = rt.selected_roots(bpy.context)
+        if not roots:   # 画ぶれ・手ブレは、ぶらしている物 (と注視点) を選んでもよい
+            from . import camera_shake as bcs
+            from ...tools import camera_shake as mc
+            for effect_type in mc.SHAKE_TYPES:
+                roots += [r for r in bcs.roots_of(bpy.context, effect_type) if r not in roots]
         if not roots:
             raise ToolError(u"削除するエフェクト (ルートか、その中の物) を選択してください")
         names = []

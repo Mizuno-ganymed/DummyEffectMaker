@@ -57,7 +57,7 @@ class DeleteSelectedEffectsTool(BaseTool):
     def run(self, ctx, **v):
         from maya import cmds
         from . import _maya_utils as mu, preset
-        roots = preset.selected_roots(cmds, mu)
+        roots = preset.selected_roots(cmds, mu)   # 画ぶれ・手ブレ・お化けブラーは、付けた物を選んでもよい
         if not roots:
             raise ToolError(u"削除するエフェクト (ルートか、その中の物) を選択してください")
         names = []
@@ -88,8 +88,8 @@ def delete_effect(cmds, mu, root):
     if effect_type == explosion.EFFECT_TYPE:
         explosion.release(cmds, mu, root)   # 当たって消えていた弾を戻して消す
         return
-    if effect_type in camera_shake.SHAKE_TYPES and not mu.is_baked(root):
-        camera_shake.release(cmds, mu, root)   # カメラ (と注視点) を元に戻す
+    if effect_type in camera_shake.SHAKE_TYPES:
+        camera_shake.release(cmds, mu, root)   # カメラ (と注視点) を元に戻す (キーのあるチャンネルはそのまま)
     if cmds.attributeQuery(mu.OWNED_ATTR, node=root, exists=True):
         mu.delete_owned(root)
     if cmds.objExists(root):

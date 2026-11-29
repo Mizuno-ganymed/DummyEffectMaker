@@ -256,21 +256,125 @@ def save_preset_dialog(ctx, roots, effect_type, params, caption, noun):
         return None
     if not path.lower().endswith(".json"):
         path += ".json"
-    presets.save_preset(path, effect_type, params, read_param_values(root, params))
-    ctx.log(u"  %s のパラメータを保存しました: %s" % (root.split("|")[-1], path))
+    keys = read_param_keys(root, params)
+    presets.save_preset(path, effect_type, params, read_param_values(root, params), keys)
+    ctx.log(u"  %s のパラメータを保存しました: %s%s" % (
+        root.split("|")[-1], path, (u" (キー: %s)" % u", ".join(sorted(keys))) if keys else u""))
     return path
 
 
-def load_preset_dialog(ctx, effect_type, params, caption):
-    """ダイアログで選んだプリセットの値を返す。キャンセルなら None。"""
+def load_preset_dialog(ctx, effect_type, params, caption, with_keys=False):
+    """ダイアログで選んだプリセットの値を返す。キャンセルなら None。
+    with_keys なら (値, キー) を返す (キャンセルなら (None, None))。"""
     from ..core import presets
     path = ask_file(False, preset_dir(effect_type), caption, presets.FILE_FILTER)
     if not path:
         ctx.log(u"  キャンセルしました")
-        return None
+        return (None, None) if with_keys else None
     values = presets.load_preset(path, effect_type, params)
-    ctx.log(u"  読み込み: %s (%d 項目)" % (path, len(values)))
-    return values
+    keys = presets.load_preset_keys(path, effect_type, params) if with_keys else {}
+    ctx.log(u"  読み込み: %s (%d 項目%s)" % (path, len(values),
+                                          (u"、キー %d 個" % len(keys)) if keys else u""))
+    return (values, keys) if with_keys else values
+
+
+# ---------------------------------------------------------------- パラメータのキー (プリセット)
+KEY_TIMING_SAME = u"保存した時と同じフレーム"
+KEY_TIMING_NOW = u"今のフレームから"
+
+
+def ask_key_timing(now):
+    """キーの入ったプリセットを読み込む時: キーをどのフレームに置くか。キャンセルなら None。"""
+    cancel = u"キャンセル"
+    answer = cmds.confirmDialog(
+        title=u"キーのフレーム",
+        message=(u"このプリセットにはキーがあります。キーをどのフレームに置きますか？\n"
+                 u"「今のフレームから」は、最初のキーが今のフレーム (%g) に来るようにずらします。" % now),
+        button=[KEY_TIMING_SAME, KEY_TIMING_NOW, cancel], defaultButton=KEY_TIMING_SAME,
+        cancelButton=cancel, dismissString=cancel)
+    return answer if answer in (KEY_TIMING_SAME, KEY_TIMING_NOW) else None
+
+
+def _key_plug(node, param, component):
+    return param_plug(node, param) + (component or "")
+
+
+def read_param_keys(node, params):
+    """キーを打ってあるパラメータのキー {チャンネル: カーブ} (形式は core/presets.py)。"""
+    from ..core import presets
+    out = {}
+    for name, (p, comp) in presets.key_channels(params).items():
+        if not cmds.attributeQuery(PARAM_PREFIX + p.name, node=node, exists=True):
+            continue
+        plug = _key_plug(node, p, comp)
+        if not cmds.listConnections(plug, source=True, destination=False, type="animCurve"):
+            continue
+        times = cmds.keyframe(plug, query=True, timeChange=True) or []
+        if not times:
+            continue
+        q = dict((f, cmds.keyTangent(plug, query=True, **{flag: True}) or [])
+                 for f, flag in (("itt", "inTangentType"), ("ott", "outTangentType"), ("ia", "inAngle"),
+                                 ("oa", "outAngle"), ("iw", "inWeight"), ("ow", "outWeight"),
+                                 ("lock", "lock")))
+        values = cmds.keyframe(plug, query=True, valueChange=True)
+        keys = []
+        for i, t in enumerate(times):
+            keys.append({"t": t, "v": values[i], "itt": q["itt"][i], "ott": q["ott"][i],
+                         "ia": q["ia"][i], "oa": q["oa"][i], "iw": q["iw"][i], "ow": q["ow"][i],
+                         "lock": bool(q["lock"][i])})
+        out[name] = {"unit": "percent" if (comp is None and _has_percent(node, p)) else "value",
+                     "weighted": bool((cmds.keyTangent(plug, query=True, weightedTangents=True) or [False])[0]),
+                     "pre": cmds.setInfinity(plug, query=True, preInfinite=True)[0],
+                     "post": cmds.setInfinity(plug, query=True, postInfinite=True)[0],
+                     "keys": keys}
+    return out
+
+
+def write_param_keys(node, params, keys, offset=0.0):
+    """read_param_keys のキーを node に打つ (そのチャンネルの今のキーは消す)。offset フレームずらす。
+    打ったチャンネル名を返す。キー以外 (エクスプレッションなど) で決まっている物・ロックした物は飛ばす。"""
+    from ..core import presets
+    channels = presets.key_channels(params)
+    done = []
+    for name, curve in sorted(keys.items()):
+        if name not in channels:
+            continue
+        p, comp = channels[name]
+        if not cmds.attributeQuery(PARAM_PREFIX + p.name, node=node, exists=True):
+            continue
+        plug = _key_plug(node, p, comp)
+        if cmds.getAttr(plug, lock=True):
+            continue
+        sources = cmds.listConnections(plug, source=True, destination=False) or []
+        if [s for s in sources if not cmds.objectType(s, isAType="animCurve")]:
+            continue
+        unit = "percent" if (comp is None and _has_percent(node, p)) else "value"
+        scale, keep = 1.0, curve["unit"] == unit   # 単位が違う (古いルート) 時は値だけ直し、傾きは任せる
+        if not keep:
+            scale = p.scale if unit == "percent" else 1.0 / p.scale
+        if sources:
+            cmds.cutKey(plug, clear=True)
+        for k in curve["keys"]:
+            cmds.setKeyframe(plug, time=k["t"] + offset, value=k["v"] * scale)
+        cmds.keyTangent(plug, edit=True, weightedTangents=curve["weighted"])
+        for k in curve["keys"]:
+            t = (k["t"] + offset,) * 2
+            try:
+                cmds.keyTangent(plug, edit=True, time=t, lock=False)
+                if keep:
+                    cmds.keyTangent(plug, edit=True, time=t, inAngle=k["ia"], outAngle=k["oa"])
+                    if curve["weighted"]:
+                        cmds.keyTangent(plug, edit=True, time=t, inWeight=k["iw"], outWeight=k["ow"])
+                cmds.keyTangent(plug, edit=True, time=t, inTangentType=k["itt"], outTangentType=k["ott"])
+                cmds.keyTangent(plug, edit=True, time=t, lock=k["lock"])
+            except RuntimeError:
+                pass   # 種類の合わない接線 (ブールなど) はそのまま
+        try:
+            cmds.setInfinity(plug, preInfinite=curve["pre"], postInfinite=curve["post"])
+        except RuntimeError:
+            pass
+        done.append(name)
+    return done
 
 
 def sync_param_attrs(node, params, values, live_names, keep=()):

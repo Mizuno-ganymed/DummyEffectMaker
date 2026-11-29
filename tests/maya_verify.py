@@ -776,9 +776,7 @@ def t12_settings_and_ui():
               [u"構図ガイド", u"構図ガイドの使い方", u"集中線", u"集中線を更新",
                u"スピードライン", u"スピードラインを更新", u"スピードライン (トンネル)", u"スピードライン (トンネル) を更新",
                u"画ぶれ", u"画ぶれを更新",
-               u"画ぶれを外す",
-               u"手ブレ", u"手ブレを更新",
-               u"手ブレを外す"], str(cam_buttons))
+               u"手ブレ", u"手ブレを更新"], str(cam_buttons))
         boxes = [b.title() for b in win.tool_areas[u"射撃"].findChildren(QtWidgets.QGroupBox)]
         buttons = [b.text() for b in win.tool_areas[u"射撃"].findChildren(QtWidgets.QPushButton)]
         check("UI: 射撃 タブは追尾弾・バルカン砲・エネルギー弾の項目 (ベイク・全削除はメニューへ移動)",
@@ -2407,7 +2405,7 @@ def t23_camera_shake():
     # 外す: カメラは元どおり
     base = [unshaken(root, cam, f) for f in (5, 20)]
     cmds.select(root)
-    run_tool(cs.CameraShakeRemoveTool)
+    run_tool(cleanup.DeleteSelectedEffectsTool)
     now = [wm(cam, f) for f in (5, 20)]
     check("外す: カメラは元どおり (元の rotatePivotTranslate も)",
           max(abs(a[i] - b[i]) for a, b in zip(base, now) for i in range(16)) < 1e-6
@@ -2581,8 +2579,8 @@ def t24_shake_any_object():
     cmds.undo()
     base = still(rl, loc, 9)
     cmds.select(loc)
-    run_tool(cs.CameraShakeRemoveTool)
-    check("ロケータを選んで「画ぶれを外す」: 元どおり", not cmds.objExists(rl)
+    run_tool(cleanup.DeleteSelectedEffectsTool)
+    check("ロケータを選んで「削除」: 画ぶれが外れて元どおり", not cmds.objExists(rl)
           and max(abs(a - b) for a, b in zip(base, wm(loc, 9))) < 1e-9)
 
     # 画ぶれのルートを選んで押しても、ルート自身はぶらさない
@@ -2776,8 +2774,8 @@ def t25_hand_shake():
     finally:
         cmds.fileDialog2, cmds.internalVar = orig_dialog, orig_var
     cmds.select(ball)
-    run_tool(hs.HandShakeRemoveTool)
-    check("球を選んで「手ブレを外す」: 元どおり", not cmds.objExists(r3)
+    run_tool(cleanup.DeleteSelectedEffectsTool)
+    check("球を選んで「削除」: 手ブレが外れて元どおり", not cmds.objExists(r3)
           and near(cmds.getAttr(ball + ".rotatePivotTranslate")[0], (0, 0, 0))
           and near(cmds.getAttr(ball + ".rotateAxis")[0], (0, 0, 0)))
     confirm_yes(lambda: run_tool(cleanup.DeleteAllDummiesTool))
@@ -6459,6 +6457,165 @@ def t57_delete_selected():
     win.close()
 
 
+@section
+def t58_shake_weight():
+    """画ぶれ・手ブレの「反映の割合」: カメラの動きに足すブレの量 (0〜100。キーも打てる)。"""
+    from dummy_effect_maker.tools import camera_shake as cs, hand_shake as hs
+    for tool, noun in ((cs.CameraShakeTool, u"画ぶれ"), (hs.HandShakeTool, u"手ブレ")):
+        cam = _weather_scene()
+        cmds.setKeyframe(cam, attribute="translateX", time=1, value=0.0)
+        cmds.setKeyframe(cam, attribute="translateX", time=40, value=8.0)   # カメラの動き (キー)
+        base = [cmds.getAttr(cam + "." + a)[0] for a in ("rotatePivotTranslate", "rotateAxis")]
+        cmds.select(cam)
+        root = cmds.ls(run_tool(tool, strength_x=0.4, strength_y=0.3), long=True)[0]
+
+        def channels(f):
+            cmds.currentTime(f)
+            return [cmds.getAttr(cam + "." + a)[0] for a in ("rotatePivotTranslate", "rotateAxis")]
+
+        def shift(ch):
+            return [c - b for got, bb in zip(ch, base) for c, b in zip(got, bb)]
+
+        check(u"%s: 反映の割合は 0〜100 で既定 100 (キーを打てる)" % noun,
+              cmds.getAttr(root + ".dfx_weight_pct") == 100.0 and cmds.getAttr(root + ".dfx_weight_pct", keyable=True))
+        full = [shift(channels(f)) for f in (6, 17)]
+        cmds.setAttr(root + ".dfx_weight_pct", 50.0)
+        half = [shift(channels(f)) for f in (6, 17)]
+        cmds.setAttr(root + ".dfx_weight_pct", 0.0)
+        none = [shift(channels(f)) for f in (6, 17)]
+        tx = cmds.getAttr(cam + ".translateX", time=17)
+        moving = abs(cmds.getAttr(cam + ".translateX") - tx) < 1e-9 and tx > 0.1
+        check(u"%s: 50 で位置のブレが半分、0 で無し (カメラのキーはそのまま)" % noun,
+              all(abs(h[k] - 0.5 * fl_[k]) < 1e-6 for h, fl_ in zip(half, full) for k in range(3))
+              and any(abs(v) > 1e-4 for v in full[0][:3] + full[1][:3])
+              and all(abs(v) < 1e-9 for n in none for v in n) and moving,
+              str((full[0][:3], half[0][:3])))
+        check(u"%s: 回転のブレも割合で小さくなる" % noun,
+              all(abs(h[k]) <= abs(fl_[k]) + 1e-9 for h, fl_ in zip(half, full) for k in range(3, 6))
+              and any(abs(v) > 1e-6 for v in full[0][3:] + full[1][3:]))
+        # キーで、だんだん入れる
+        cmds.setKeyframe(root + ".dfx_weight_pct", time=1, value=0.0)
+        cmds.setKeyframe(root + ".dfx_weight_pct", time=21, value=100.0)
+        at1, at11, at21 = shift(channels(1)), shift(channels(11)), shift(channels(21))
+        cmds.cutKey(root + ".dfx_weight_pct", clear=True)
+        cmds.setAttr(root + ".dfx_weight_pct", 100.0)
+        full11 = shift(channels(11))
+        check(u"%s: 反映の割合にキー: 1 フレームは 0、途中は途中の量" % noun,
+              all(abs(v) < 1e-9 for v in at1)
+              and all(abs(at11[k] - 0.5 * full11[k]) < 1e-6 for k in range(3)) and any(abs(v) > 1e-6 for v in at21),
+              str((at11[:3], full11[:3])))
+
+
+@section
+def t59_preset_keys():
+    """プリセットにキーも保存する: 値・接線・前後の繰り返し。読み込みは同じフレーム / 今のフレームから。"""
+    import io, json
+    from dummy_effect_maker.core import presets
+    from dummy_effect_maker.tools import focus_lines as fl
+    tmp = tempfile.mkdtemp()
+    dialog = FakeDialog()
+    orig = cmds.fileDialog2, cmds.internalVar, mu.ask_key_timing
+    asked = []
+    timing = [mu.KEY_TIMING_SAME]
+
+    def ask(now):
+        asked.append(now)
+        return timing[0]
+
+    cmds.fileDialog2 = dialog
+    cmds.internalVar = lambda **kw: tmp + "/maya/"
+    mu.ask_key_timing = ask
+    params = fl.stored_params()
+    try:
+        new_scene()
+        cmds.playbackOptions(minTime=1, maxTime=60)
+        cmds.select("persp")
+        a = cmds.ls(run_tool(fl.FocusLinesTool, count=8), long=True)[0]
+        cmds.setKeyframe(a + ".dfx_opacity_pct", time=1, value=20.0, inTangentType="linear", outTangentType="linear")
+        cmds.setKeyframe(a + ".dfx_opacity_pct", time=11, value=80.0, inTangentType="linear", outTangentType="linear")
+        cmds.setInfinity(a + ".dfx_opacity_pct", postInfinite="cycle")
+        cmds.setKeyframe(a + ".dfx_colorR", time=1, value=1.0, outTangentType="step")
+        cmds.setKeyframe(a + ".dfx_colorR", time=11, value=0.0)
+        cmds.setKeyframe(a + ".dfx_length_pct", time=3, value=40.0)
+        cmds.setKeyframe(a + ".dfx_length_pct", time=9, value=90.0)
+        cmds.keyTangent(a + ".dfx_length_pct", edit=True, time=(3, 3), outAngle=30.0)
+        setp(a + ".dfx_thickness", 0.05)
+        want = dict((name, (cmds.keyframe(a + "." + attr, q=True, timeChange=True),
+                            cmds.keyframe(a + "." + attr, q=True, valueChange=True),
+                            cmds.keyTangent(a + "." + attr, q=True, outAngle=True)))
+                    for name, attr in (("opacity", "dfx_opacity_pct"), ("color.R", "dfx_colorR"),
+                                       ("length", "dfx_length_pct")))
+        dialog.answer = os.path.join(tmp, "keys.json")
+        cmds.select(a)
+        saved = run_tool(_preset.PresetSaveTool)
+        with io.open(saved, encoding="utf-8") as f:
+            data = json.load(f)
+        check(u"キーの保存: キーのあるパラメータだけ、キーも入る (版 2。割合は 0〜100 のまま)",
+              data["version"] == 2 and sorted(data["keys"]) == ["color.R", "length", "opacity"]
+              and data["keys"]["opacity"]["unit"] == "percent"
+              and [k["v"] for k in data["keys"]["opacity"]["keys"]] == [20.0, 80.0]
+              and data["keys"]["opacity"]["post"] == "cycle"
+              and data["keys"]["color.R"]["keys"][0]["ott"] == "step"
+              and abs(data["params"]["thickness"] - 0.05) < 1e-9, str(sorted(data.get("keys", {}))))
+
+        def curve(root, attr):
+            plug = root + "." + attr
+            return (cmds.keyframe(plug, q=True, timeChange=True), cmds.keyframe(plug, q=True, valueChange=True),
+                    cmds.keyTangent(plug, q=True, outAngle=True))
+
+        def same(got, exp, shift=0.0):
+            return (got[0] is not None and len(got[0]) == len(exp[0])
+                    and all(abs(g - (e + shift)) < 1e-6 for g, e in zip(got[0], exp[0]))
+                    and all(abs(g - e) < 1e-6 for g, e in zip(got[1], exp[1]))
+                    and all(abs(g - e) < 1e-4 for g, e in zip(got[2], exp[2])))
+
+        # 別の集中線に読み込む (保存した時と同じフレーム)
+        cmds.select("persp")
+        b = cmds.ls(run_tool(fl.FocusLinesTool, count=8), long=True)[0]
+        cmds.select(b)
+        run_tool(_preset.PresetLoadTool)
+        got = dict((n, curve(b, attr)) for n, attr in (("opacity", "dfx_opacity_pct"), ("color.R", "dfx_colorR"),
+                                                       ("length", "dfx_length_pct")))
+        check(u"キーの読み込み (同じフレーム): キー・値・接線・繰り返しが同じ。ほかの値も入る",
+              asked and all(same(got[n], want[n]) for n in want)
+              and cmds.keyTangent(b + ".dfx_colorR", q=True, outTangentType=True)[0] == "step"
+              and cmds.setInfinity(b + ".dfx_opacity_pct", q=True, postInfinite=True)[0] == "cycle"
+              and abs(cmds.getAttr(b + ".dfx_opacity", time=6) - 0.5) < 1e-6
+              and abs(cmds.getAttr(b + ".dfx_thickness") - 0.05) < 1e-9, str((got["opacity"], want["opacity"])))
+        cmds.undo()
+        check(u"キーの読み込み: Ctrl+Z 1 回で戻る (キーが消える)",
+              not cmds.keyframe(b + ".dfx_opacity_pct", q=True, keyframeCount=True))
+
+        # 今のフレームから: 最初のキー (1) が 30 に来る
+        timing[0] = mu.KEY_TIMING_NOW
+        cmds.currentTime(30)
+        cmds.select(b)
+        run_tool(_preset.PresetLoadTool)
+        got = dict((n, curve(b, attr)) for n, attr in (("opacity", "dfx_opacity_pct"), ("length", "dfx_length_pct")))
+        check(u"キーの読み込み (今のフレームから): 全部のキーが同じだけずれる",
+              same(got["opacity"], want["opacity"], 29.0) and same(got["length"], want["length"], 29.0),
+              str(got["opacity"][0]))
+        # 読み込み先にあったキーは置き換える。キャンセルなら何もしない
+        timing[0] = None
+        cmds.setKeyframe(b + ".dfx_opacity_pct", time=50, value=5.0)
+        n_before = cmds.keyframe(b + ".dfx_opacity_pct", q=True, keyframeCount=True)
+        cmds.select(b)
+        run_tool(_preset.PresetLoadTool)
+        check(u"キーの読み込み: フレームの選択でキャンセルすると何も変えない",
+              cmds.keyframe(b + ".dfx_opacity_pct", q=True, keyframeCount=True) == n_before)
+        # キーの無いプリセット (版 1 の形) は、今までどおりフレームを聞かない
+        old = os.path.join(tmp, "old.json")
+        presets.save_preset(old, fl.EFFECT_TYPE, params, mu.read_param_values(a, params))
+        dialog.answer = old
+        n_asked = len(asked)
+        cmds.select(b)
+        run_tool(_preset.PresetLoadTool)
+        check(u"キーの無いプリセットはフレームを聞かず、今のキーもそのまま",
+              len(asked) == n_asked and cmds.keyframe(b + ".dfx_opacity_pct", q=True, keyframeCount=True) == n_before)
+    finally:
+        cmds.fileDialog2, cmds.internalVar, mu.ask_key_timing = orig
+
+
 SECTIONS = (t01_registry, t02_create_everything, t03_undo_redo, t04_options, t05_errors,
            t06_save_and_cleanup, t07_long_travel_visibility, t08_adjust,
            t09_stretch_and_migration, t10_presets, t11_bake, t12_settings_and_ui,
@@ -6476,7 +6633,7 @@ SECTIONS = (t01_registry, t02_create_everything, t03_undo_redo, t04_options, t05
            t42_motion_matches_maya, t43_nuke, t44_lightning, t45_attribute_editor, t46_explosion_single,
            t47_discharge, t48_wisp, t49_cloth, t50_tunnel_lines, t51_electric, t52_presets_all_types, t53_leaves,
            t54_foot_dust, t55_composition_guide, t56_percent_params,
-           t57_delete_selected)
+           t57_delete_selected, t58_shake_weight, t59_preset_keys)
 for fn in SECTIONS:
     if not ONLY or any(fn.__name__.startswith(o) for o in ONLY):
         fn()

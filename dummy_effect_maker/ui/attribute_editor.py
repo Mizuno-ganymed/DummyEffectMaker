@@ -58,13 +58,14 @@ class AttributeEditor(QtWidgets.QWidget):
         self.lock_button.setToolTip(u"ロックすると、選択を外したり変えたりしても、このエフェクトを表示し続けます")
         self.lock_button.toggled.connect(self.set_locked)
         self.save_button = QtWidgets.QPushButton(u"保存")
-        self.save_button.setToolTip(u"このエフェクトのパラメータを、プリセットファイル (.json) に保存します")
+        self.save_button.setToolTip(u"このエフェクトのパラメータ (キーを打ってあればキーも) を、プリセットファイル (.json) に保存します")
         self.save_button.clicked.connect(self._on_save)
         self.load_button = QtWidgets.QPushButton(u"読み込み")
         self.load_button.setToolTip(
             u"プリセットファイル (.json) のパラメータを設定して作り直します (同じ種類のプリセットだけ)。\n"
             u"同じ種類のエフェクトを複数選んでいれば、全部に読み込みます (ロック中は表示中の 1 つだけ)。\n"
-            u"キーを打ってある項目は変えません")
+            u"キーを打ってある項目は変えません。\n"
+            u"プリセットにキーがあれば、そのキーを打ちます (保存した時と同じフレームか、今のフレームからかを選ぶ)")
         self.load_button.clicked.connect(self._on_load)
         self.delete_button = QtWidgets.QPushButton(u"削除")
         self.delete_button.setToolTip(

@@ -692,9 +692,9 @@ def b11_shakes():
     check("同じカメラに手ブレは付けられない (画ぶれが付いている)", res == {"CANCELLED"}
           and bpy.data.objects.get("dfx_handShake1") is None)
     select(cam)
-    op(bcs.CameraShakeRemoveTool)
+    op(bscene.DeleteSelectedEffectsTool)   # カメラを選んでも、その画ぶれ
     bpy.context.scene.frame_set(14)
-    check("画ぶれを外す: カメラが元に戻る", bpy.data.objects.get("dfx_cameraShake1") is None
+    check("削除 (カメラを選択): 画ぶれが外れてカメラが元に戻る", bpy.data.objects.get("dfx_cameraShake1") is None
           and near(cam.delta_location, (0, 0, 0), 1e-9) and near(cam.delta_rotation_euler, (0, 0, 0), 1e-6))
 
     # 手ブレ (オブジェクト・傾き)
@@ -1682,6 +1682,44 @@ def b25_delete_selected():
           res == {"CANCELLED"} and "dfx_compGuide1" in bpy.data.objects and "shotCam" in bpy.data.objects)
 
 
+@section
+def b26_shake_weight():
+    """画ぶれ・手ブレの「反映の割合」: 0〜100 で、ブレ (デルタ トランスフォーム) の量が変わる。キーも打てる。"""
+    from dummy_effect_maker.blender.tools import camera_shake as bcs
+    for tool, noun in ((bcs.CameraShakeTool, u"画ぶれ"), (bcs.HandShakeTool, u"手ブレ")):
+        new_scene()
+        cam = scene_camera()
+        cam.location.x = 0.0
+        cam.keyframe_insert("location", index=0, frame=1)
+        cam.location.x = 8.0
+        cam.keyframe_insert("location", index=0, frame=40)
+        select(cam)
+        op(tool, strength_x=0.4, strength_y=0.3)
+        root = [r for r in rt.effect_roots() if r.get(bcs.TARGET_KEY) == cam][0]
+
+        def delta(f):
+            bpy.context.scene.frame_set(f)
+            rt.update_root(root, f)
+            return list(cam.delta_location) + list(cam.delta_rotation_euler)
+
+        full = [delta(f) for f in (6, 17)]
+        root["dfx_weight"] = 50.0
+        half = [delta(f) for f in (6, 17)]
+        root["dfx_weight"] = 0.0
+        none = [delta(f) for f in (6, 17)]
+        check(u"%s: 反映の割合 (0〜100。既定 100)。50 で位置のブレが半分、0 で無し" % noun,
+              all(abs(h[k] - 0.5 * f_[k]) < 1e-6 for h, f_ in zip(half, full) for k in range(3))
+              and any(abs(v) > 1e-4 for v in full[0][:3] + full[1][:3])
+              and all(abs(v) < 1e-9 for n in none for v in n), str((full[0][:3], half[0][:3])))
+        root["dfx_weight"] = 0.0
+        root.keyframe_insert('["dfx_weight"]', frame=1)
+        root["dfx_weight"] = 100.0
+        root.keyframe_insert('["dfx_weight"]', frame=21)
+        at1 = delta(1)
+        check(u"%s: 反映の割合にキー (1 フレームは 0、21 フレームはそのまま)" % noun,
+              all(abs(v) < 1e-9 for v in at1) and any(abs(v) > 1e-6 for v in delta(21)))
+
+
 def b05_delete_all():
     op(bscene.DeleteAllTool)
     check("全削除: ツールで作った物が全部消える (カメラは残る)",
@@ -1695,7 +1733,7 @@ for fn in (b01_register, b02_vulcan, b03_shockwave, b04_export, b05_delete_all, 
            b11_shakes, b12_export_more, b13_nuke, b14_lightning,
            b15_explosion_single, b16_discharge, b17_wisp,
            b18_cloth, b19_tunnel_lines, b20_electric, b21_leaves, b22_foot_dust,
-           b23_composition_guide, b24_percent_params, b25_delete_selected):
+           b23_composition_guide, b24_percent_params, b25_delete_selected, b26_shake_weight):
     fn()
 fails = [r for r in RESULTS if not r[1]]
 print("\nSUMMARY: %d passed, %d failed" % (len(RESULTS) - len(fails), len(fails)))

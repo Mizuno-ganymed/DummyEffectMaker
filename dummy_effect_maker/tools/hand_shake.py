@@ -24,7 +24,7 @@ EFFECT_TYPE = "hand_shake"
 TAB = cs.TAB
 CATEGORY = u"手ブレ"
 
-LIVE_PARAMS = ("rotation", "strength_x", "strength_y", "strength_z", "roll", "period", "detail",
+LIVE_PARAMS = ("weight", "rotation", "strength_x", "strength_y", "strength_z", "roll", "period", "detail",
                "rotation_distance", "seed")
 REBUILD_PARAMS = ()
 # 波の位相をチャンネルごとにずらす量 (同じ動きにならないように)
@@ -41,6 +41,9 @@ class HandShakeTool(BaseTool):
                u"(カメラ・球・ロケータなど。複数選択可。何も選択していなければアクティブなビューのカメラ)。\n"
                u"キーはそのまま、上乗せで揺れます。強さなどにキーを打つと、だんだん強く・弱くできます。")
     params = [
+        Param("weight", u"反映の割合", 1.0, minimum=0.0, maximum=1.0, step=0.1,
+              tooltip=u"揺れを、カメラ (オブジェクト) の動きにどれだけ足すか。100 でそのまま、50 で半分、0 で無し。\n"
+                      u"キーを打てる (だんだん揺れを入れる・抜く)"),
         Param("rotation", u"カメラの回転のブレ", True,
               tooltip=u"ON: 向きと傾きも揺れる (注視点のあるカメラは注視点を、それ以外は回転 X / Y / Z を揺らす)\n"
                       u"OFF: 位置だけ揺れる (注視点のあるカメラは注視点もカメラと同じだけ動かす)"),
@@ -85,26 +88,6 @@ class HandShakeUpdateTool(BaseTool):
 
         return cs.rebuild_effects(cmds, mu, ctx,
                                   cs._selected_roots(cmds, mu, u"更新する", EFFECT_TYPE))
-
-
-class HandShakeRemoveTool(BaseTool):
-    label = u"手ブレを外す"
-    tab = TAB
-    category = CATEGORY
-    order = 686
-    tooltip = (u"選択した手ブレを削除し、オブジェクト (と注視点) を元に戻します。\n"
-               u"揺らしているオブジェクトを選択しても、その手ブレが対象になります。")
-
-    def run(self, ctx, **v):
-        from maya import cmds
-        from . import _maya_utils as mu
-
-        roots = cs._selected_roots(cmds, mu, u"外す", EFFECT_TYPE)
-        for root in roots:
-            cs.release(cmds, mu, root)
-            ctx.log(u"  %s を外しました" % cs._short(root))
-            cmds.delete(root)
-        return len(roots)
 
 
 # ---------------------------------------------------------------- 構築

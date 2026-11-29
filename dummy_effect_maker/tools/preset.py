@@ -54,7 +54,7 @@ class PresetSaveTool(BaseTool):
     label = u"パラメータを保存"
     hidden = True
     undoable = False
-    tooltip = u"選択したエフェクト 1 つのパラメータを、プリセットファイル (.json) に保存します。"
+    tooltip = u"選択したエフェクト 1 つのパラメータ (キーを打ってあればキーも) を、プリセットファイル (.json) に保存します。"
 
     def run(self, ctx, **v):
         from maya import cmds
@@ -71,7 +71,8 @@ class PresetLoadTool(BaseTool):
     label = u"パラメータを読み込み"
     hidden = True
     tooltip = (u"プリセットファイル (.json) のパラメータを、選択したエフェクトに設定して作り直します (複数選択可)。\n"
-               u"同じ種類のプリセットだけ読み込めます。キーを打ってある項目は変えません。")
+               u"同じ種類のプリセットだけ読み込めます。キーを打ってある項目は変えません。\n"
+               u"プリセットにキーがあれば、そのキーを打ちます (保存した時と同じフレームか、今のフレームからかを選ぶ)。")
 
     def run(self, ctx, **v):
         from maya import cmds
@@ -89,7 +90,25 @@ class PresetLoadTool(BaseTool):
             if mu.is_baked(root):
                 raise ToolError(u"%s はベイク済みのため読み込めません (Ctrl+Z でベイク前に戻せます)"
                                 % root.split("|")[-1])
-        values = mu.load_preset_dialog(ctx, effect_type, spec.params, self.label)
+        values, keys = mu.load_preset_dialog(ctx, effect_type, spec.params, self.label, with_keys=True)
         if values is None:
             return None
-        return rebuild(cmds, mu, ctx, roots, overrides=values)
+        offset = 0.0
+        if keys:
+            now = cmds.currentTime(query=True)
+            timing = mu.ask_key_timing(now)
+            if timing is None:
+                ctx.log(u"  キャンセルしました")
+                return None
+            if timing == mu.KEY_TIMING_NOW:
+                offset = now - min(k["t"] for curve in keys.values() for k in curve["keys"])
+        # キーのあるパラメータは、値ではなくキーで決める (作り直した後に打つ)
+        keyed = set(name.split(".")[0] for name in keys)
+        result = rebuild(cmds, mu, ctx, roots,
+                         overrides=dict((k, v) for k, v in values.items() if k not in keyed))
+        for root in roots:
+            done = mu.write_param_keys(root, spec.params, keys, offset)
+            if done:
+                ctx.log(u"  %s にキーを打ちました: %s%s" % (root.split("|")[-1], u", ".join(done),
+                                                       (u" (%+g フレームずらす)" % offset) if offset else u""))
+        return result

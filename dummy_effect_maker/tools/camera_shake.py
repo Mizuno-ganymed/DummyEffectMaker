@@ -54,7 +54,7 @@ INTERP_STEP = u"カクカク (ステップ)"
 MIN_STEP = 0.25        # キーの間隔の最小 (フレーム)
 FLIP_CHANCE = 0.75     # 次のキーで向きが反対になる確率 (ぶるぶる震える感じ)
 
-LIVE_PARAMS = ("rotation", "strength_x", "strength_y", "strength_z", "rotation_distance")
+LIVE_PARAMS = ("weight", "rotation", "strength_x", "strength_y", "strength_z", "rotation_distance")
 REBUILD_PARAMS = ("interval", "interval_random", "strength_random", "interpolation", "seed")
 
 
@@ -125,6 +125,9 @@ class CameraShakeTool(BaseTool):
                u"キーはそのまま、上乗せでぶれます。強さにキーを打つと、だんだん強く・弱くできます。\n"
                u"注視点のあるカメラ (Camera and Aim) は注視点もぶらします。")
     params = [
+        Param("weight", u"反映の割合", 1.0, minimum=0.0, maximum=1.0, step=0.1,
+              tooltip=u"ブレを、カメラ (オブジェクト) の動きにどれだけ足すか。100 でそのまま、50 で半分、0 で無し。\n"
+                      u"キーを打てる (だんだんブレを入れる・抜く)"),
         Param("rotation", u"カメラの回転のブレ", True,
               tooltip=u"ON: 向きもぶれる (注視点のあるカメラは注視点を、それ以外は回転 X / Y をぶらす)\n"
                       u"OFF: 位置だけぶれる (注視点のあるカメラは注視点もカメラと同じだけ動かす)"),
@@ -173,26 +176,6 @@ class CameraShakeUpdateTool(BaseTool):
         from . import _maya_utils as mu
 
         return rebuild_effects(cmds, mu, ctx, _selected_roots(cmds, mu, u"更新する", EFFECT_TYPE))
-
-
-class CameraShakeRemoveTool(BaseTool):
-    label = u"画ぶれを外す"
-    tab = TAB
-    category = CATEGORY
-    order = 656
-    tooltip = (u"選択した画ぶれを削除し、カメラ (と注視点) を元に戻します。\n"
-               u"カメラを選択しても、そのカメラの画ぶれが対象になります。")
-
-    def run(self, ctx, **v):
-        from maya import cmds
-        from . import _maya_utils as mu
-
-        roots = _selected_roots(cmds, mu, u"外す", EFFECT_TYPE)
-        for root in roots:
-            release(cmds, mu, root)
-            ctx.log(u"  %s を外しました" % _short(root))
-            cmds.delete(root)
-        return len(roots)
 
 
 # ---------------------------------------------------------------- 種類 (画ぶれ / 手ブレ)
@@ -501,8 +484,12 @@ def apply_expression(root, camera, shape, aim, roll=False, con=None):
     前に $dx $dy $dz (位置のずれ。Z は奥行き)、$ax $ay (回転・注視点のずれ)、$on (回転のブレ ON) を、
     roll なら $roll (傾き [度]) を計算しておく。shape はカメラのシェイプ (カメラ以外は None)、
     con は注視点のあるカメラの lookAt (傾きは twist に入れる)。
+    ずれは全部「反映の割合」(dfx_weight。0〜1) を掛けてから入れる。
     """
     r, c = _short(root), _short(camera)
+    weight = u"float $wt = {r}.dfx_weight;\n$dx *= $wt; $dy *= $wt; $dz *= $wt; $ax *= $wt; $ay *= $wt;\n".format(r=r)
+    if roll:
+        weight += u"$roll *= $wt;\n"
     # 回転のブレの基準距離: カメラは中心までの距離、それ以外はルートの「回転の基準距離」
     coi = (u"%s.centerOfInterest" % _short(shape)) if shape else (u"%s.dfx_rotation_distance" % r)
     if aim:
@@ -573,7 +560,7 @@ float $coi = max({coi}, 0.001);
 """.format(r=r, c=c, coi=coi)
         if roll:
             body += u"{c}.rotateAxisZ = {r}.dfxBaseCamRAZ + $roll;\n".format(c=c, r=r)
-    return body
+    return weight + body
 
 
 # ---------------------------------------------------------------- ベイク

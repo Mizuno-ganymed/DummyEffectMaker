@@ -182,9 +182,7 @@ def test_tools_are_grouped_into_tabs():
         u"集中線", u"集中線を更新",
         u"スピードライン", u"スピードラインを更新", u"スピードライン (トンネル)", u"スピードライン (トンネル) を更新",
         u"画ぶれ", u"画ぶれを更新",
-        u"画ぶれを外す",
-        u"手ブレ", u"手ブレを更新",
-        u"手ブレを外す"]
+        u"手ブレ", u"手ブレを更新"]
     # ベイクと全削除はタブではなく上部の「シーン」メニュー
     menus = [(m, [t.label for t in ts]) for m, ts in registry.group_by_menu(tools)]
     assert menus == [(u"シーン", [u"ベイク", u"書き出し (Unreal 用)", u"ダミーエフェクトを全削除"])]
@@ -527,6 +525,36 @@ def test_preset_load_rejects_bad_files():
                 presets.load_preset(path, "homing", params)
         with pytest.raises(ToolError):
             presets.load_preset(os.path.join(d, "missing.json"), "homing", params)
+
+
+def test_preset_keys_roundtrip():
+    params = homing.stored_params()
+    values = dict((p.name, p.default) for p in params)
+    key = {"t": 1.0, "v": 0.2, "itt": "linear", "ott": "step", "ia": 0.0, "oa": 0.0, "iw": 1.0, "ow": 1.0,
+           "lock": False}
+    keys = {"radius": {"unit": "value", "weighted": False, "pre": "constant", "post": "cycle",
+                       "keys": [key, dict(key, t=12.0, v=0.5)]},
+            "color.G": {"unit": "value", "weighted": True, "pre": "linear", "post": "constant",
+                        "keys": [dict(key, v=1.0)]}}
+    with _TempDir() as d:
+        path = os.path.join(d, "k.json")
+        presets.save_preset(path, homing.EFFECT_TYPE, params, values, keys)
+        assert presets.load_preset(path, homing.EFFECT_TYPE, params) == values   # 値はそのまま読める
+        assert presets.load_preset_keys(path, homing.EFFECT_TYPE, params) == keys
+        # 版 1 (キー無し) は {}。知らないチャンネルは無視、壊れたキーはエラー
+        old = os.path.join(d, "old.json")
+        presets.save_preset(old, homing.EFFECT_TYPE, params, values)
+        assert presets.load_preset_keys(old, homing.EFFECT_TYPE, params) == {}
+        data = {"format": presets.FORMAT_NAME, "version": 2, "type": "homing", "params": {},
+                "keys": {"laser": keys["radius"]}}
+        _write_json(path, data)
+        assert presets.load_preset_keys(path, "homing", params) == {}
+        _write_json(path, dict(data, keys={"radius": {"unit": "value", "keys": [{"t": 1}]}}))
+        with pytest.raises(ToolError):
+            presets.load_preset_keys(path, "homing", params)
+    # キーを保存できるのは数値・選択肢・チェック・色 (成分ごと)
+    channels = presets.key_channels(params)
+    assert "color.R" in channels and "color" not in channels and "radius" in channels
 
 
 class _SettingsFile(object):

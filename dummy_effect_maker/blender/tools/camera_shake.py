@@ -241,6 +241,9 @@ def apply(root, frame, offsets):
     if target is None:
         return
     dx, dy, dz, ax, ay, roll, on = offsets
+    w = rt.prop_at(root, "dfx_weight", frame)   # 反映の割合 (0〜1。無い古いルートは 1)
+    w = 1.0 if w is None else w
+    dx, dy, dz, ax, ay, roll = dx * w, dy * w, dz * w, ax * w, ay * w, roll * w
     base_loc = Vector(root[BASE_LOC])
     if aim is not None:
         c = _base_position(target, frame)
@@ -305,15 +308,6 @@ class CameraShakeTool(BaseTool):
         return create(ctx, v, mc.EFFECT_TYPE, "dfx_cameraShake", mc.stored_params, mc.LIVE_PARAMS)
 
 
-class CameraShakeRemoveTool(BaseTool):
-    locals().update(_tool(mc.CameraShakeRemoveTool, 656))
-    tooltip = (u"選択した画ぶれを削除し、カメラ (と注視点) を元に戻します。\n"
-               u"カメラを選択しても、そのカメラの画ぶれが対象になります。")
-
-    def run(self, ctx, **v):
-        return remove(ctx, mc.EFFECT_TYPE)
-
-
 class HandShakeTool(BaseTool):
     locals().update(_tool(mh.HandShakeTool, 670))
     params = mh.HandShakeTool.params
@@ -325,27 +319,7 @@ class HandShakeTool(BaseTool):
         return create(ctx, v, mh.EFFECT_TYPE, "dfx_handShake", mh.stored_params, mh.LIVE_PARAMS)
 
 
-class HandShakeRemoveTool(BaseTool):
-    locals().update(_tool(mh.HandShakeRemoveTool, 686))
-    tooltip = (u"選択した手ブレを削除し、オブジェクト (と注視点) を元に戻します。\n"
-               u"揺らしているオブジェクトを選択しても、その手ブレが対象になります。")
 
-    def run(self, ctx, **v):
-        return remove(ctx, mh.EFFECT_TYPE)
-
-
-def remove(ctx, effect_type):
-    roots = roots_of(bpy.context, effect_type)
-    if not roots:
-        raise ToolError(u"外す%s (またはぶらしているオブジェクト) を選択してください"
-                        % (u"画ぶれ" if effect_type == mc.EFFECT_TYPE else u"手ブレ"))
-    for root in roots:
-        release(root)
-        name = root.name
-        rt.delete_owned(root)
-        bpy.data.objects.remove(root, do_unlink=True)
-        ctx.log(u"  %s を外しました" % name)
-    return len(roots)
 
 
 bd.register_builder(mc.EFFECT_TYPE, mc.stored_params, mc.LIVE_PARAMS, build_camera_shake, update_camera_shake)
