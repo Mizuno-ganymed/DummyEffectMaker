@@ -5,7 +5,25 @@ Autodesk Maya でダミーエフェクトを作るための小さなツール群
 
 対応: Maya 2022 以降 (Python 3 / PySide2・PySide6 両対応)
 
-## 起動方法 (Maya)
+## 入れ方 (配布された zip から)
+
+- **Maya**: `DummyEffectMaker_maya_<版>.zip` を展開して、中の `install.mel` を Maya のビューポートにドラッグ＆ドロップする。
+  ツールが `マイドキュメント/maya/scripts/dummy_effect_maker` に入り、今のシェルフに「DFX」ボタンができてランチャーが開く。
+  新しい版も同じようにドラッグするだけで入れ替わる (詳しくは zip の中の INSTALL.txt)
+- **Blender**: `DummyEffectMaker_blender_<版>.zip` を、編集 → プリファレンス → アドオン → 右上の ∨ →
+  「ディスクからインストール」で展開せずに選び、有効にする
+
+### 配布用の zip を作る (開発者向け)
+
+```
+python scripts/build_dist.py            (dist/ に Maya 用・Blender 用の zip を作る。dist/ は git に入れない)
+```
+
+- 版は `dummy_effect_maker/__init__.py` の `__version__` (zip の名前・Blender の bl_info に入る)。配る前に上げる
+- Maya 用の zip には Blender 用のコード・テストは入れない。インストーラは `scripts/dist/` (install.mel・dfx_install.py・説明書)
+- 入れて動くかの確かめ: `tests/verify_dist.py` (下の「開発」のテストの表)
+
+## 起動方法 (Maya。リポジトリから直接。開発向け)
 
 1. このリポジトリを任意の場所に置く
 2. `scripts/maya_launcher.py` の `REPO_PATH` を置いた場所に書き換える

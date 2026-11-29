@@ -17,7 +17,7 @@ import bpy
 bl_info = {
     "name": "Dummy Effect Maker",
     "description": u"プレビズ用のダミーエフェクト (Maya 版と同じパラメータ・Unreal 用の書き出し)",
-    "version": (0, 1, 0),
+    "version": (0, 2, 0),
     "blender": (4, 2, 0),
     "location": u"3D ビュー > サイドバー > Dummy Effect",
     "category": "Animation",

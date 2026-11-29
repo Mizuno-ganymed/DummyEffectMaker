@@ -458,6 +458,33 @@ def test_focus_lines_defaults():
                  "motion": focus_lines.MOTION_GROW, "grow_frames": 3, "flicker_interval": 1}
 
 
+def test_build_dist_zips():
+    """配布用の zip: Maya 用は install.mel から入れる形 (Blender のコード・テストは入れない)、Blender 用はアドオン。"""
+    import zipfile
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+    import build_dist
+    d = tempfile.mkdtemp()
+    try:
+        maya_zip, blender_zip = build_dist.build(d)
+        ver = build_dist.version()
+        top = "DummyEffectMaker_maya_%s/" % ver
+        names = zipfile.ZipFile(maya_zip).namelist()
+        assert all(top + n in names for n in ("install.mel", "dfx_install.py", "INSTALL.txt", "README.md",
+                                              "dummy_effect_maker/__init__.py",
+                                              "dummy_effect_maker/tools/homing.py"))
+        assert not [n for n in names if "/blender/" in n or n.endswith(".pyc") or "__pycache__" in n
+                    or "/tests/" in n]
+        text = zipfile.ZipFile(maya_zip).read(top + "INSTALL.txt").decode("utf-8-sig")
+        assert ver in text and u"install.mel" in text and "\r\n" in text   # 版入り・メモ帳で読める (CRLF)
+        names = zipfile.ZipFile(blender_zip).namelist()
+        assert "dummy_effect_maker_addon/__init__.py" in names
+        assert "dummy_effect_maker_addon/dummy_effect_maker/blender/__init__.py" in names
+        init = zipfile.ZipFile(blender_zip).read("dummy_effect_maker_addon/__init__.py").decode("utf-8")
+        assert '"version": %r,' % (tuple(int(n) for n in ver.split(".")),) in init
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_tab_notes():
     """タブの一番上の説明 (tab_notes.py)。今はカメラタブだけ。タブ名はツールのタブと同じ。"""
     from dummy_effect_maker import tab_notes

@@ -48,6 +48,12 @@
    (末尾の `SECTIONS` にも足す)、`tests/blender_verify.py` に節を 1 つ (末尾の一覧にも足す)
 6. README.md (タブの説明・エフェクトの節・ファイル一覧)
 
+## 配布
+
+- `python scripts/build_dist.py` で `dist/` に Maya 用 (install.mel をドラッグで入れる) と Blender 用 (アドオン) の zip。
+  版は `dummy_effect_maker/__init__.py` の `__version__`。インストーラ・説明書は `scripts/dist/`
+- 配る相手は社内・チーム (説明書は日本語。ライセンス表記は無し)
+
 ## テスト
 
 | テスト | 動かし方 | 時間 |
@@ -57,6 +63,8 @@
 | Maya 版 (一部) | 上の最後に節の名前の始まりを付ける (例: `t53 t45_`) | — |
 | Blender 版 | `"C:/Program Files/Blender Foundation/Blender 5.1/blender.exe" -b --factory-startup --python tests/blender_verify.py -- <リポジトリ>` | 約 1 分 |
 | Blender 版 (集中線・スピードライン) | 上の `blender_verify.py` を `blender_verify_lines.py` に | 約 1 分 |
+| 配布物 (Maya) | `mayapy tests/verify_dist.py maya` (zip を作って一時フォルダに入れて動かす) | 約 30 秒 |
+| 配布物 (Blender) | `blender -b --factory-startup --python tests/verify_dist.py -- blender` | 約 30 秒 |
 
 - 長いテスト (Maya の全部) はバックグラウンドで動かす
 - 変更したら、少なくとも単体と、関係する Maya の節・Blender を通してから渡す。最後に Maya の全部も通す

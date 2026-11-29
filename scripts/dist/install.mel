@@ -1,0 +1,16 @@
+// Dummy Effect Maker (Maya 版) のインストーラ。
+// このファイルを Maya のビューポートにドラッグ＆ドロップしてください。
+//   - ツールを マイドキュメント/maya/scripts/dummy_effect_maker に入れる (前の版があれば置き換える)
+//   - 今開いているシェルフに「DFX」ボタンを作る
+//   - ランチャーを開く
+// 中身は同じフォルダの dfx_install.py。
+
+global proc dfxInstallerLocation() {}
+
+{
+    string $where = `whatIs dfxInstallerLocation`;
+    string $file = substitute("^.*found in: *", $where, "");
+    $file = substituteAllString($file, "\\", "/");
+    string $dir = dirname($file);
+    python("import runpy; runpy.run_path(r'" + $dir + "/dfx_install.py', run_name='__dfx_install__')");
+}

@@ -1,0 +1,18 @@
+Dummy Effect Maker (Blender 版) {version} の入れ方
+==================================================
+
+対応: Blender 4.2 以降 (Blender 5.1 で動作確認)
+
+■ 入れる
+  1. Blender の「編集 → プリファレンス → アドオン」を開く
+  2. 右上の ∨ → 「ディスクからインストール」で、この zip (DummyEffectMaker_blender_{version}.zip) を
+     展開せずにそのまま選ぶ
+  3. 一覧に出た「Dummy Effect Maker」にチェックを入れて有効にする
+  4. 3D ビューの右のサイドバー (N キー) に「Dummy Effect」タブが出る
+
+■ 新しい版に入れ替える
+  1. アドオンの一覧で「Dummy Effect Maker」を外す (右の ∨ → 削除)
+  2. Blender を再起動して、新しい zip を同じように入れる
+
+■ 使う
+  使い方は Maya 版の README.md の「Blender 版」の所を見てください。
