@@ -55,6 +55,13 @@ FL_TEST_DEFAULTS = dict(count=80, thickness=0.03, length_random=0.5, thickness_r
                         flicker_interval=2)
 
 
+# ビームのテストは、この値を既定として作る (期待値の計算がこの値を前提にしている)。
+# ツールの本当の既定値 (HomingTool.params) は単体テストで確かめる
+HOMING_TEST_DEFAULTS = dict(locator_count=3, start_frame=1.0, end_frame=48.0, travel_frames=8.0,
+                            shape=u"球体", radius=0.1, stretch=3.0, round_head=False, segments=8,
+                            subdivisions=12, lightning=False)
+
+
 def _fl_density():
     """集中線の密度のむら (テストの既定)。テストの期待値の並びも、ツールと同じむらで作る。"""
     d = FL_TEST_DEFAULTS
@@ -117,6 +124,8 @@ def run_tool(tool_cls, **values):
     tool = tool_cls()
     if tool_cls.__name__ == "FocusLinesTool":   # 集中線は、テスト用の既定値の上に指定した値
         values = dict(FL_TEST_DEFAULTS, **values)
+    if tool_cls.__name__ == "HomingTool":       # ビームも
+        values = dict(HOMING_TEST_DEFAULTS, **values)
     tool.set_values(values)
     result = execute(tool, CTX)
     if isinstance(result, str) and result.startswith("|"):
@@ -149,8 +158,9 @@ def vis(node, t):
 
 
 def seen(node, t):
-    """transform とシェイプの両方を見た実際の表示。"""
-    s = cmds.listRelatives(node, shapes=True, fullPath=True)[0]
+    """transform とシェイプの両方を見た実際の表示 (ビームの弾は、子の曲がるメッシュのシェイプ)。"""
+    s = (cmds.listRelatives(node, shapes=True, fullPath=True)
+         or cmds.listRelatives(node, allDescendents=True, type="mesh", fullPath=True))[0]
     return bool(cmds.getAttr(node + ".visibility", time=t)) and \
         bool(cmds.getAttr(s + ".visibility", time=t))
 
@@ -170,6 +180,20 @@ def new_scene():
 def bullets_of(root):
     return cmds.listRelatives("%s|%s_bullets" % (root, root), children=True,
                               fullPath=True) or []
+
+
+def beam_joints(bullet):
+    """ビームの弾の、輪ごとのジョイント (先頭 0 → 後ろ)。"""
+    short = bullet.split("|")[-1]
+    return sorted(cmds.ls(short + "_ring_??", type="joint", long=True) or [], key=lambda n: n[-2:])
+
+
+def beam_shape(bullet, t):
+    """t の時の (一番太い輪の半径, 輪を結んだ長さ)。"""
+    joints = beam_joints(bullet)
+    radius = max(cmds.getAttr(j + ".scaleY", time=t) for j in joints)
+    pts = [cmds.getAttr(j + ".translate", time=t)[0] for j in joints]
+    return radius, sum(dist(a, b) for a, b in zip(pts, pts[1:]))
 
 
 def confirm_yes(fn):
@@ -200,7 +224,7 @@ def t01_registry():
                               on_error=lambda m, tb: errs.append((m, tb)))
     labels = [t.label for t in tools]
     check("registry: エラーなし", not errs, str(errs))
-    check("registry: 追尾弾 / 追尾弾を更新", u"追尾弾" in labels and u"追尾弾を更新" in labels, str(labels))
+    check("registry: ビーム / ビームを更新", u"ビーム" in labels and u"ビームを更新" in labels, str(labels))
     check("registry: ロケータ作成ボタンは無くなった", not [l for l in labels if u"ロケータ" in l])
     check("host: MayaHost", HOST.name == "maya")
 
@@ -215,8 +239,8 @@ def t02_create_everything():
     children = [c.split("|")[-1] for c in cmds.listRelatives(root, children=True)]
     check("構成: ロケータ A/B/C がルートの子 (先頭)", children[:3] == [
         root + "_locA", root + "_locB", root + "_locC"], str(children))
-    check("構成: path / bulletSrc / bullets", sorted(children[3:]) == sorted(
-        [root + "_path", root + "_bulletSrc", root + "_bullets"]), str(children))
+    check("構成: path / bullets / joints (弾を曲げるジョイント)", sorted(children[3:]) == sorted(
+        [root + "_path", root + "_bullets", root + "_joints"]), str(children))
     locs = ["%s|%s_loc%s" % (root, root, s) for s in "ABC"]
     check("ロケータ: locator シェイプ", all(cmds.listRelatives(l, shapes=True, type="locator") for l in locs))
     check("ロケータ: 既定の配置", near(pos(locs[0], 1), (0, 0, 0)) and near(pos(locs[1], 1), (5, 2, 0))
@@ -253,10 +277,12 @@ def t02_create_everything():
     dot = sum(m[i] * tan[i] for i in range(3)) / (math.sqrt(sum(x * x for x in m[0:3])) *
                                                  math.sqrt(sum(t * t for t in tan)))
     check("follow: X 軸が進行方向", dot > 0.999, "%.5f" % dot)
-    shp = cmds.listRelatives(first, shapes=True, fullPath=True)[0]
-    check("インスタンス: シェイプ共有", len(cmds.listRelatives(shp, allParents=True)) == 25)
+    beams = [cmds.listRelatives(b, allDescendents=True, type="mesh", fullPath=True)[0] for b in bl]
+    check("曲がる弾: 弾ごとのメッシュ (輪 9 × 角 12)・スキン・ジョイント 9",
+          len(set(beams)) == 24 and cmds.polyEvaluate(beams[0], vertex=True) == 9 * 12
+          and cmds.ls(cmds.listHistory(beams[0]) or [], type="skinCluster") and len(beam_joints(first)) == 9)
     sg = root + "_matSG"
-    bad = [b for b in bl if sg not in (cmds.listSets(object=b + "|" + shp.split("|")[-1], type=1) or [])]
+    bad = [b for b in beams if sg not in (cmds.listSets(object=b, type=1) or [])]
     check("マテリアル: 全弾", not bad, str(bad[:2]))
     check("マテリアル: 色", near(cmds.getAttr(root + "_mat.outColor")[0], (1.0, 0.75, 0.3)))
 
@@ -318,9 +344,9 @@ def t04_options():
     check("折れ線: 弧長比の時刻で B", near(pos(bl[0], tb), (3, 4, 0), 1e-2), str(pos(bl[0], tb)))
     vs = [seen(bl[1], t) for t in (10, 10.4, 10.5, 14.5, 15.4, 15.5)]
     check("2 発目の表示", vs == [0, 0, 1, 1, 1, 0], str(vs))
-    shp = cmds.listRelatives(bl[0], shapes=True, fullPath=True)[0]
-    check("複製: シェイプ非共有", len(cmds.listRelatives(shp, allParents=True)) == 1)
-    check("伸び率 4・半径 0.5: scale (2, .5, .5)", near(cmds.getAttr(bl[0] + ".scale")[0], (2, .5, .5)))
+    r, length = beam_shape(bl[0], 12)
+    check("伸び率 4・半径 0.5: 太さ 0.5・長さ 4 (軌道に沿って)", abs(r - 0.5) < 1e-6 and abs(length - 4.0) < 0.05,
+          str((r, length)))
 
 
 @section
@@ -366,7 +392,7 @@ def t07_long_travel_visibility():
         bl = bullets_of(root)
         mode = "instance" if inst else "duplicate"
         keyed = [b for b in bl if cmds.listConnections(
-            cmds.listRelatives(b, shapes=True, fullPath=True)[0] + ".visibility")]
+            cmds.listRelatives(b, allDescendents=True, type="mesh", fullPath=True)[0] + ".visibility")]
         check("着弾60 %s: シェイプにキーなし" % mode, not keyed)
         wrong = []
         for i, b in enumerate(bl):
@@ -385,28 +411,31 @@ def t08_adjust():
     bl = bullets_of(root)
     keyable = cmds.listAttr(root, keyable=True) or []
     cb = cmds.listAttr(root, channelBox=True) or []
-    live = ["dfx_radius", "dfx_shape", "dfx_stretch", "dfx_subdivisions",
+    live = ["dfx_radius", "dfx_shape", "dfx_stretch",
             "dfx_colorR", "dfx_colorG", "dfx_colorB"]
     rebuild = ["dfx_start_frame", "dfx_end_frame", "dfx_interval", "dfx_travel_frames",
-               "dfx_path_type", "dfx_use_instance"]
+               "dfx_path_type", "dfx_locator_count", "dfx_segments", "dfx_subdivisions"]
     check("CB: 即反映はキー可", all(a in keyable for a in live))
     check("CB: 要更新は表示のみ", all(a in cb and a not in keyable for a in rebuild))
     check("CB: TRS 非表示", not [a for a in keyable + cb if a[0] in "trs" and len(a) == 2])
     check("CB: (更新) 表示名", cmds.attributeQuery("dfx_interval", node=root, niceName=True).endswith(u"(更新)"))
 
+    # 弾 4 発目 (発射 7) は 11 フレームで飛んでいる途中 (軌道の端で縮まない所)
     cmds.setAttr(P + "radius", 0.3)
-    check("即反映: 半径", near(cmds.getAttr(bl[-1] + ".scale")[0], (0.3,) * 3))
+    r, length = beam_shape(bl[3], 11)
+    check("即反映: 半径 (一番太い輪)・球体の長さ = 直径", abs(r - 0.3) < 1e-6 and abs(length - 0.6) < 0.01,
+          str((r, length)))
     cmds.setAttr(P + "shape", 1); cmds.setAttr(P + "stretch", 2.5)
-    check("即反映: 伸び", near(cmds.getAttr(bl[3] + ".scale")[0], (0.75, 0.3, 0.3)))
+    r, length = beam_shape(bl[3], 11)
+    check("即反映: 伸び (長さ = 直径 × 伸び率。軌道に沿って曲がる)", abs(r - 0.3) < 1e-6 and abs(length - 1.5) < 0.02,
+          str((r, length)))
     cmds.setAttr(P + "shape", 0)
-    check("即反映: 球体に戻す", near(cmds.getAttr(bl[3] + ".scale")[0], (0.3,) * 3))
+    check("即反映: 球体に戻す", abs(beam_shape(bl[3], 11)[1] - 0.6) < 0.01)
     cmds.setAttr(P + "color", 0, 1, 0, type="float3")
     check("即反映: 色", near(cmds.getAttr(root + "_mat.outColor")[0], (0, 1, 0)))
-    cmds.setAttr(P + "subdivisions", 20)
-    check("即反映: 分割数", cmds.polyEvaluate(bl[5], vertex=True) == sphere_vertex_count(20))
     cmds.setKeyframe(P + "radius", time=1, value=0.1); cmds.setKeyframe(P + "radius", time=20, value=1.0)
-    cmds.currentTime(20)
-    check("即反映: 半径にキー", near(cmds.getAttr(bl[0] + ".scale")[0], (1,) * 3))
+    check("即反映: 半径にキー (20 フレームに飛んでいる弾)", abs(beam_shape(bl[9], 20)[0] - 1.0) < 1e-6,
+          str(beam_shape(bl[9], 20)))
     cmds.cutKey(root, attribute="dfx_radius"); setp(P + "radius", 0.3)
 
     cmds.setAttr(P + "interval", 4); cmds.setAttr(P + "travel_frames", 20); cmds.setAttr(P + "path_type", 1)
@@ -418,7 +447,7 @@ def t08_adjust():
           and cmds.getAttr(root + "_path.degree") == 1)
     check("更新: ロケータはそのまま", [cmds.objExists(l) for l in locs] == [True] * 3
           and near(pos(locs[1], 1), (5, 2, 0)))
-    check("更新: 即反映の値は保持", near(cmds.getAttr(bl2[0] + ".scale")[0], (0.3,) * 3)
+    check("更新: 即反映の値は保持", abs(beam_shape(bl2[0], 11)[0] - 0.3) < 1e-6
           and near(cmds.getAttr(root + "_mat.outColor")[0], (0, 1, 0)))
     cmds.select(root)
     run_tool(homing.HomingUpdateTool)
@@ -430,11 +459,13 @@ def t08_adjust():
     cmds.undo()
     check("更新のアンドゥ", len(bullets_of(root)) == 12)
     cmds.redo()
-    cmds.setAttr(P + "use_instance", 0)
+    cmds.setAttr(P + "segments", 4)
+    cmds.setAttr(P + "subdivisions", 8)
     run_tool(homing.HomingUpdateTool)
     bl3 = bullets_of(root)
-    cmds.setAttr(P + "subdivisions", 8)
-    check("複製に更新 → 分割数の即反映", cmds.polyEvaluate(bl3[4], vertex=True) == sphere_vertex_count(8))
+    beam = cmds.listRelatives(bl3[4], children=True, fullPath=True)[0]
+    check("更新: 曲がりの細かさ 4・周りの分割数 8 (輪 5 × 角 8 の頂点)",
+          cmds.polyEvaluate(beam, vertex=True) == 5 * 8 and len(beam_joints(bl3[4])) == 5)
 
     def expect_error(name, setup):
         setup()
@@ -494,7 +525,7 @@ def t09_stretch_and_migration():
     run_tool(homing.HomingUpdateTool)
     attrs = cmds.listAttr(root, userDefined=True) or []
     check("移行: 旧アトリビュート削除・伸び率追加", "dfx_squash" not in attrs and "dfx_squash_axis" not in attrs
-          and cmds.getAttr(root + ".dfx_stretch") == 3.0)
+          and cmds.getAttr(root + ".dfx_stretch") == homing.HomingTool.default_values()["stretch"])
     check("移行: 外部ロケータのままでも更新できる", len(bullets_of(root)) == 24 and
           near(pos(bullets_of(root)[0], 5), (5, 4, 3), 1e-2))
 
@@ -526,7 +557,7 @@ def t10_presets():
         r1, _ = create()
         for name, value in (("interval", 4), ("travel_frames", 12), ("radius", 0.3), ("shape", 1),
                             ("stretch", 2.0), ("path_type", 1), ("subdivisions", 16),
-                            ("use_instance", 0)):
+                            ("segments", 6)):
             setp("%s.dfx_%s" % (r1, name), value)
         setp(r1 + ".dfx_color", 0, 0, 1, type="float3")
         expected = mu.read_param_values(r1, params)
@@ -572,13 +603,13 @@ def t10_presets():
         check("読み込み: アトリビュートが保存時と同じ", mu.read_param_values(r2, params) == expected,
               str(mu.read_param_values(r2, params)))
         bl = bullets_of(r2)
-        shp = cmds.listRelatives(bl[0], shapes=True, fullPath=True)[0]
-        check("読み込み: 作り直し (12 発・折れ線・複製)", len(bl) == 12
-              and cmds.getAttr(r2 + "_path.degree") == 1
-              and len(cmds.listRelatives(shp, allParents=True)) == 1)
-        check("読み込み: 見た目 (伸び・色・分割数)", near(cmds.getAttr(bl[0] + ".scale")[0], (0.6, 0.3, 0.3))
+        check("読み込み: 作り直し (12 発・折れ線・曲がりの細かさ 6)", len(bl) == 12
+              and cmds.getAttr(r2 + "_path.degree") == 1 and len(beam_joints(bl[0])) == 7)
+        r, length = beam_shape(bl[0], 7)
+        beam = cmds.listRelatives(bl[0], allDescendents=True, type="mesh", fullPath=True)[0]
+        check("読み込み: 見た目 (半径・伸び・色・分割数)", abs(r - 0.3) < 1e-6 and abs(length - 1.2) < 0.02
               and near(cmds.getAttr(r2 + "_mat.outColor")[0], (0, 0, 1))
-              and cmds.polyEvaluate(bl[0], vertex=True) == sphere_vertex_count(16))
+              and cmds.polyEvaluate(beam, vertex=True) == 7 * 16, str((r, length)))
         check("読み込み: ロケータ位置はそのまま (着弾 f13 で (10,0,5))",
               near(pos(locs2[2], 1), (10, 0, 5)) and near(pos(bl[0], 13), (10, 0, 5)), str(pos(bl[0], 13)))
         cmds.undo()
@@ -680,11 +711,14 @@ def t11_bake():
     frames = [1, 3, 5, 9, 10, 20, 33, 47, 51, 55, 56, 60]
     before = sample(bl, frames)
     n_mp = len(cmds.ls(type="motionPath"))
+    rings_before = dict((f, [cmds.getAttr(j + ".translate", time=f)[0] for j in beam_joints(bl[4])])
+                        for f in (9, 11, 15))
 
     cmds.select(locs[0])  # ロケータを選んでもそのエフェクトが対象
     run_tool(bake.BakeTool)
-    check("ベイク: 補助ノードが消える", not cmds.ls(type=["motionPath", "condition", "plusMinusAverage",
-                                                      "polySphere"]) and n_mp == 24)
+    check("ベイク: 補助ノードが消える (弾の先頭 24 + 輪のジョイント 24 × 9 のモーションパス)",
+          not cmds.ls(type=["motionPath", "condition", "plusMinusAverage", "polySphere", "expression"])
+          and n_mp == 24 * (1 + 9), str(n_mp))
     srcs = set()
     for b in bl:
         for a in bake.BAKE_ATTRS:
@@ -704,9 +738,12 @@ def t11_bake():
     cmds.setAttr(locs[2] + ".translate", 30, 0, 0, type="double3")
     check("ベイク後: ロケータを動かしても弾は動かない", near(pos(bl[0], 9), before[(bl[0].split("|")[-1], 9)][0]))
     cmds.setAttr(locs[2] + ".translate", 10, 0, 0, type="double3")
-    shp = cmds.listRelatives(bl[0], shapes=True, fullPath=True)[0]
-    check("ベイク: インスタンスのまま・形状は確定", len(cmds.listRelatives(shp, allParents=True)) == 25
-          and not cmds.listConnections(shp + ".inMesh"))
+    beam = cmds.listRelatives(bl[4], children=True, fullPath=True)[0]
+    rings_after = dict((f, [cmds.getAttr(j + ".translate", time=f)[0] for j in beam_joints(bl[4])])
+                       for f in (9, 11, 15))
+    check("ベイク: 曲がる弾はスキンのまま、輪のジョイントはキーで同じ所を動く",
+          cmds.ls(cmds.listHistory(beam) or [], type="skinCluster")
+          and all(near(a, b, 1e-4) for f in rings_before for a, b in zip(rings_before[f], rings_after[f])))
 
     cmds.select(root)
     for tool, name in ((homing.HomingUpdateTool, u"更新"), (bake.BakeTool, u"再ベイク")):
@@ -742,7 +779,7 @@ def t11_bake():
     run_tool(bake.BakeTool)
     cmds.undo()
     check("ベイクのアンドゥ: モーションパスが戻り、更新できる",
-          len(cmds.ls(type="motionPath")) == 24 and not mu.is_baked(cmds.ls(root, long=True)[0]))
+          len(cmds.ls(type="motionPath")) == 24 * (1 + 9) and not mu.is_baked(cmds.ls(root, long=True)[0]))
     setp(root + ".dfx_interval", 4)
     run_tool(homing.HomingUpdateTool)
     check("ベイクのアンドゥ後: 更新できる", len(bullets_of(root)) == 12)
@@ -812,8 +849,8 @@ def t12_settings_and_ui():
                   "dummy_effect_maker.tab_notes", fromlist=["x"]).TAB_NOTES), str(list(win.tab_notes)))
         boxes = [b.title() for b in win.tool_areas[u"射撃"].findChildren(QtWidgets.QGroupBox)]
         buttons = [b.text() for b in win.tool_areas[u"射撃"].findChildren(QtWidgets.QPushButton)]
-        check("UI: 射撃 タブは追尾弾・バルカン砲・エネルギー弾の項目 (ベイク・全削除はメニューへ移動)",
-              boxes == [u"追尾弾", u"バルカン砲", u"エネルギー弾", u"着弾爆発"] and u"着弾爆発を外す" in buttons
+        check("UI: 射撃 タブはビーム・バルカン砲・エネルギー弾の項目 (ベイク・全削除はメニューへ移動)",
+              boxes == [u"ビーム", u"バルカン砲", u"エネルギー弾", u"着弾爆発"] and u"着弾爆発を外す" in buttons
               and u"ベイク" not in buttons
               and u"ダミーエフェクトを全削除" not in buttons, str((boxes, buttons)))
 
@@ -899,7 +936,7 @@ def t13_bake_hide_by_scale():
     s_mid_hide = cmds.getAttr(b + ".scaleX", time=11.5)
     cmds.undoInfo(stateWithoutFlush=True)
     check("スケール0: 出現・消滅はぱっと切り替わる (フレームの間で中途半端にならない)",
-          abs(s_mid_show) < 1e-6 and abs(s_mid_hide - 0.6) < 1e-4, "%s %s" % (s_mid_show, s_mid_hide))
+          abs(s_mid_show) < 1e-6 and abs(s_mid_hide - 1.0) < 1e-4, "%s %s" % (s_mid_show, s_mid_hide))
     check("スケール0: ログ", any(u"スケールを 0" in l for l in LOGS), str(LOGS))
 
     cmds.loadPlugin("fbxmaya", quiet=True)
@@ -920,7 +957,7 @@ def t13_bake_hide_by_scale():
     cmds.select(root)
     run_tool(bake.BakeTool)
     b = bullets_of(root)[0]
-    check("スケール0: 既定は OFF", near(cmds.getAttr(b + ".scale", time=30)[0], (0.1,) * 3))
+    check("スケール0: 既定は OFF", near(cmds.getAttr(b + ".scale", time=30)[0], (1.0,) * 3))
 
 
 @section
@@ -6692,6 +6729,129 @@ def t59_preset_keys():
         cmds.fileDialog2, cmds.internalVar, mu.ask_key_timing = orig
 
 
+@section
+def t60_beam():
+    """ビーム: N 個のロケータを通る軌道、軌道に沿って曲がる弾 (Python の計算と同じ)、ロケータの数の変更。"""
+    new_scene()
+    root = run_tool(homing.HomingTool, locator_count=5, length=12.0, height=3.0, shape=homing.SHAPE_SQUASHED,
+                    stretch=8.0, radius=0.2, interval=4.0, travel_frames=12.0)
+    locs = ["%s|%s_loc%s" % (root, root, c) for c in "ABCDE"]
+    check("ビーム: ロケータ 5 個 (A〜E・山なり)", all(cmds.objExists(l) for l in locs)
+          and near(pos(locs[0], 1), (0, 0, 0)) and near(pos(locs[2], 1), (6, 3, 0)) and near(pos(locs[4], 1), (12, 0, 0))
+          and [cmds.listConnections("%s.dfx_locator%s" % (root, c))[0] for c in "ABCDE"]
+          == [l.split("|")[-1] for l in locs])
+    cmds.setAttr(locs[1] + ".translate", 3, 4, 2, type="double3")
+    cmds.setAttr(locs[3] + ".translate", 9, -1, -2, type="double3")
+    pts = [tuple(pos(l, 1)) for l in locs]
+    path = homing.PolyPath(homing.path_points(pts, True))
+    bl = bullets_of(root)
+    worst = 0.0
+    for f in (4, 8, 11):
+        v = {"radius": 0.2, "stretch": 8.0, "shape": homing.SHAPE_SQUASHED}
+        u = homing.travel_fraction(homing.SPEED_CONSTANT, 0.3, (f - 1) / 12.0)
+        us = homing.beam_ring_u(u, homing.beam_length(v), path.total, 8)
+        for k, j in enumerate(beam_joints(bl[0])):
+            worst = max(worst, dist(cmds.getAttr(j + ".translate", time=f)[0], path.at(us[k])[0]))
+    check("ビーム: 軌道は全部のロケータを通り、輪は軌道の上 (Python の計算と同じ)", worst < 5e-3, str(worst))
+    # 曲がっている: 輪を結んだ線が、先頭と後ろを結ぶ直線より長い
+    r, length = beam_shape(bl[0], 8)
+    j = beam_joints(bl[0])
+    chord = dist(cmds.getAttr(j[0] + ".translate", time=8)[0], cmds.getAttr(j[-1] + ".translate", time=8)[0])
+    check("ビーム: 弾は軌道に沿って曲がる (長さ 3.2 を保ち、端と端はそれより近い)",
+          abs(length - 3.2) < 0.05 and chord < length - 0.01, str((length, chord)))
+    # 頭を丸める (すぐ反映): 輪の並びと太さが beam_layout (丸める) と同じ
+    cmds.setAttr(root + ".dfx_round_head", 1)
+    v = {"radius": 0.2, "stretch": 8.0, "shape": homing.SHAPE_SQUASHED}
+    u = homing.travel_fraction(homing.SPEED_CONSTANT, 0.3, (8 - 1) / 12.0)
+    us = homing.beam_ring_u(u, homing.beam_length(v), path.total, 8, 0.2, True)
+    prof = homing.beam_profile(8, True)
+    joints = beam_joints(bl[0])
+    pos_err = max(dist(cmds.getAttr(jn + ".translate", time=8)[0], path.at(us[k])[0]) for k, jn in enumerate(joints))
+    rad_err = max(abs(cmds.getAttr(jn + ".scaleY", time=8) - 0.2 * prof[k]) for k, jn in enumerate(joints))
+    check("ビーム: 頭を丸める (すぐ反映。頭は半球・後ろへ細くなる。Python の計算と同じ)",
+          pos_err < 5e-3 and rad_err < 1e-6 and abs(cmds.getAttr(joints[3] + ".scaleY", time=8) - 0.2) < 1e-6,
+          str((pos_err, rad_err)))
+    cmds.setAttr(root + ".dfx_round_head", 0)
+    # ロケータの数を変えて更新
+    cmds.setAttr(root + ".dfx_locator_count", 7)
+    cmds.select(root)
+    run_tool(homing.HomingUpdateTool)
+    names = sorted(n.split("|")[-1] for n in cmds.listRelatives(root, children=True, type="transform", fullPath=True)
+                   if "_loc" in n.split("|")[-1])
+    check("ビーム: 7 個にして更新 → 間に足す (A〜G。元のロケータの位置はそのまま)",
+          names == ["%s_loc%s" % (root, c) for c in "ABCDEFG"]
+          and any(near(pos("%s|%s_loc%s" % (root, root, c), 1), (3, 4, 2)) for c in "ABCDEFG")
+          and near(pos("%s|%s_locA" % (root, root), 1), (0, 0, 0))
+          and near(pos("%s|%s_locG" % (root, root), 1), (12, 0, 0)), str(names))
+    cmds.setAttr(root + ".dfx_locator_count", 2)
+    cmds.select(root)
+    run_tool(homing.HomingUpdateTool)
+    names = sorted(n.split("|")[-1] for n in cmds.listRelatives(root, children=True, type="transform", fullPath=True)
+                   if "_loc" in n.split("|")[-1])
+    check("ビーム: 2 個にすると最初と最後が残る (まっすぐ)", names == [root + "_locA", root + "_locB"]
+          and near(pos("%s|%s_locB" % (root, root), 1), (12, 0, 0)), str(names))
+    cmds.undo()   # 2 個にした更新
+    cmds.undo()   # 2 に変えた値
+    check("ビーム: ロケータの数の変更も Ctrl+Z で戻る (7 個に)",
+          len([n for n in cmds.listRelatives(root, children=True) if "_loc" in n]) == 7)
+
+    # 雷をまとう (ビーム): 輪のジョイントに乗る (スキン: 輪 k と k + 1 に割合で)。形は間隔ごとに切り替わる
+    from dummy_effect_maker import aura
+    from maya.api import OpenMaya as om
+    new_scene()
+    root = run_tool(homing.HomingTool, shape=homing.SHAPE_SQUASHED, stretch=6.0, radius=0.3, lightning=True,
+                    lightning_count=3)
+    b = bullets_of(root)[3]   # 発射 7
+    short = b.split("|")[-1]
+    lv = mu.read_param_values(cmds.ls(root, long=True)[0], homing.stored_params())
+    meshes = ["%s|%s_lightning_%d" % (b, short, i + 1) for i in range(aura.VARIANTS)]
+    shows = [[cmds.getAttr(m + ".visibility", time=f) for m in meshes] for f in (8, 10, 12)]
+    check("雷 (ビーム): 形 3 つを「雷が変わる間隔」ごとに切り替え (弾ごとにずらす)",
+          all(cmds.objExists(m) for m in meshes)
+          and all(row.index(True) == aura.variant_at(f, lv["lightning_interval"], 3) and sum(row) == 1
+                  for row, f in zip(shows, (8, 10, 12))), str(shows))
+    variants = aura.tube_for(root, lv)
+    joints = beam_joints(b)
+    cmds.currentTime(10)
+    mats = [om.MMatrix(cmds.getAttr(j + ".worldMatrix[0]")) for j in joints]
+    worst = 0.0
+    for vi, m in enumerate(meshes):
+        i = 0
+        for strand in variants[vi]:
+            for bind, k, w in homing.beam_aura_points(strand, 8, lv["lightning_offset"], lv["lightning_width"]):
+                want = om.MPoint()
+                for kk, ww in ((k, 1.0 - w), (k + 1, w)):
+                    local = om.MPoint(bind[0] + homing.BEAM_BIND_STEP * kk, bind[1], bind[2])
+                    want += om.MVector(local * mats[kk]) * ww
+                got = cmds.pointPosition("%s.vtx[%d]" % (m, i), world=True)
+                worst = max(worst, dist(got, (want.x, want.y, want.z)))
+                i += 1
+    check("雷 (ビーム): 頂点は輪に乗る (スキンの重みが計算どおり)", worst < 1e-4, str(worst))
+    check("雷 (ビーム): 弾が消えると一緒に消える (弾の子)", not seen(b, 2) and seen(b, 10))
+    setp(root + ".dfx_lightning_color", 1, 0, 0, type="float3")
+    check("雷 (ビーム): 色はすぐ反映", near(cmds.getAttr(root + "_lightningMat.outColor")[0], (1, 0, 0)))
+    setp(root + ".dfx_lightning", False)
+    cmds.select(root)
+    run_tool(homing.HomingUpdateTool)
+    check("雷 (ビーム): 切って更新すると消える", not cmds.ls(root + "_bullet_*_lightning_*"))
+
+    # 雷をまとう (エネルギー弾): 球の子 (球と一緒に動き・大きくなり・消える)
+    from dummy_effect_maker.tools import energy_ball as eb
+    new_scene()
+    root = run_tool(eb.EnergyBallTool, count=2, lightning=True, lightning_offset=1.3)
+    ball = cmds.ls(root + "_ball_02", long=True)[0]
+    meshes = cmds.listRelatives(ball, children=True, type="transform", fullPath=True) or []
+    cmds.currentTime(16)
+    c = cmds.xform(ball, q=True, ws=True, t=True)
+    sc = cmds.getAttr(ball + ".scaleX")
+    ratios = [dist(cmds.pointPosition("%s.vtx[%d]" % (meshes[0], i), world=True), c) / sc
+              for i in range(cmds.polyEvaluate(meshes[0], vertex=True))]
+    shows = [cmds.getAttr(m + ".visibility") for m in meshes]
+    check("雷 (エネルギー弾): 球の子に形 3 つ、球の半径 × 離れ具合の所を這う、間隔ごとに切り替え",
+          len(meshes) == aura.VARIANTS and min(ratios) > 1.29 and max(ratios) < 1.31
+          and shows.index(True) == aura.variant_at(16, 2.0, 1) and sum(shows) == 1, str((min(ratios), shows)))
+
+
 SECTIONS = (t01_registry, t02_create_everything, t03_undo_redo, t04_options, t05_errors,
            t06_save_and_cleanup, t07_long_travel_visibility, t08_adjust,
            t09_stretch_and_migration, t10_presets, t11_bake, t12_settings_and_ui,
@@ -6709,7 +6869,7 @@ SECTIONS = (t01_registry, t02_create_everything, t03_undo_redo, t04_options, t05
            t42_motion_matches_maya, t43_nuke, t44_lightning, t45_attribute_editor, t46_explosion_single,
            t47_discharge, t48_wisp, t49_cloth, t50_tunnel_lines, t51_electric, t52_presets_all_types, t53_leaves,
            t54_foot_dust, t55_composition_guide, t56_percent_params,
-           t57_delete_selected, t58_shake_weight, t59_preset_keys)
+           t57_delete_selected, t58_shake_weight, t59_preset_keys, t60_beam)
 for fn in SECTIONS:
     if not ONLY or any(fn.__name__.startswith(o) for o in ONLY):
         fn()

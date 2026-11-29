@@ -23,7 +23,7 @@ EXPRESSION_BAKE_NODE_TYPES = ("surfaceShader", "lattice", "file", "place2dTextur
 RIG_NODE_TYPES = ("motionPath", "condition", "multiplyDivide", "plusMinusAverage",
                   "decomposeMatrix", "polySphere", "parentConstraint",
                   "expression", "multMatrix",
-                  "addDoubleLinear", "addDL")   # 追尾弾の進み具合の中継 (Maya 2027 では種類名が addDL)
+                  "addDoubleLinear", "addDL")   # ビームの進み具合の中継 (Maya 2027 では種類名が addDL)
 
 
 class BakeTool(BaseTool):

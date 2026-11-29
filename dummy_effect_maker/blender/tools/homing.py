@@ -1,27 +1,35 @@
 # -*- coding: utf-8 -*-
-"""追尾弾 (Blender 版): A → B (経由) → C へ、弾を一定間隔で撃ち続ける。
+"""ビーム (Blender 版。旧名: 追尾弾): ロケータ A → B → … → 最後 (着弾点) を通る軌道に、弾を一定間隔で撃ち続ける。
+弾は軌道に沿って曲がりながら飛ぶ。
 
-Maya 版 (tools/homing.py) と同じパラメータ・同じ計算。
+Maya 版 (tools/homing.py) と同じパラメータ・同じ計算 (path_points / PolyPath / beam_ring_u / beam_profile)。
     dfx_homingN             ルート (パラメータ)
-      dfx_homingN_locA      発射位置 (B: 経由点 / C: 着弾点。動かしてよい。キーを打ってよい)
+      dfx_homingN_locA      発射位置 (B, C, … : 経由点 / 最後: 着弾点。動かしてよい。キーを打ってよい)
       dfx_homingN_path      軌道 (表示だけ。ロケータに付いて形が変わる)
-      dfx_homingN_bullet_001 ...  弾 (同じメッシュを共有。毎フレーム置き直す)
+      dfx_homingN_bullet_001 ...  弾 (弾ごとのメッシュ。先頭の位置に置き、曲がった形の頂点を毎フレーム置き直す)
 
-軌道は Maya 版と同じ: なめらか = B を通る 2 次ベジェ / 折れ線 = A-B-C。
-弾は軌道に沿って弧長で等速 (または減速) に進み、進む向きにローカル X を向ける。
+軌道は Maya 版と同じ: なめらか = 全部のロケータを通る 3 次 / 折れ線 = ロケータを直線で結ぶ。
+輪の向きは Maya 版のモーションパス (前 = 進む向き、上 = ワールドの上) と同じ (Blender は Z が上)。
+ロケータの数を変えて「エフェクトを更新」すると、今の軌道の形のまま足す・減らす (Maya 版と同じ)。
 """
 from __future__ import absolute_import
+
+import math
 
 import bpy
 from mathutils import Vector
 
+from ... import aura
 from ...core import BaseTool
 from ...tools import homing as mh
 from .. import runtime as rt
 from . import _build as bd, _bullets as _bl
 
-PATH_SAMPLES = 48
-ROLES = ("locA", "locB", "locC")
+PATH_SAMPLES = 64
+
+
+def role(index):
+    return "loc" + mh.locator_letter(index)
 
 
 class HomingTool(BaseTool):
@@ -30,17 +38,18 @@ class HomingTool(BaseTool):
     category = mh.HomingTool.category
     order = 10
     hosts = ("blender",)
-    tooltip = (u"発射位置 A / 経由点 B / 着弾点 C の Empty と、A から B を経由して C まで飛ぶ弾を作ります。\n"
-               u"Empty を動かすと弾道が付いてきます。作成後はサイドバーでパラメータを調整できます。")
+    tooltip = (u"発射位置 A → 経由点 B, C, … → 着弾点 (最後) の Empty と、そこを軌道に沿って曲がりながら飛ぶ弾\n"
+               u"(ビーム) を作ります。Empty の数はオプションの「ロケータの数」。Empty を動かすと弾道が付いてきます。\n"
+               u"作成後はサイドバーでパラメータを調整できます (ロケータの数も「エフェクトを更新」で変えられる)。")
     params = mh.HomingTool.params
 
     def run(self, ctx, **v):
         frames = mh.check_fire_frames(v)
         root = rt.new_root(mh.EFFECT_TYPE, "dfx_homing")
         rt.add_params(root, mh.stored_params(), v, mh.LIVE_PARAMS)
-        half = v["length"] * 0.5
-        for role, pos in zip(ROLES, ((0.0, 0.0, 0.0), (half, 0.0, v["height"]), (v["length"], 0.0, 0.0))):
-            rt.add_control(root, role, pos)
+        for i, pos in enumerate(mh.initial_locator_positions(int(v["locator_count"]), v["length"],
+                                                             v["height"], up=2)):
+            rt.add_control(root, role(i), pos)
         build(root, v)
         rt.update_root(root)
         from . import _wx
@@ -49,13 +58,77 @@ class HomingTool(BaseTool):
         return root.name
 
 
+def locators(root):
+    """ロケータ (並び順 = A, B, C, ...)。"""
+    found = [c for c in rt.controls(root) if str(c.get(rt.ROLE_KEY, "")).startswith("loc")]
+    return sorted(found, key=lambda c: c[rt.ROLE_KEY])
+
+
+def resize_locators(root, count, smooth):
+    """ロケータの数を count にする (Maya 版の _resize_locators と同じ。最初と最後は残す)。"""
+    locs = locators(root)
+    if len(locs) == count or len(locs) < 2:
+        return locs
+    world = [tuple(l.matrix_world.translation) for l in locs]
+    plan = mh.resize_locator_positions(world, smooth, count)
+    keep = set(i for i, _ in plan if i is not None)
+    for i, loc in enumerate(locs):
+        if i not in keep:
+            bpy.data.objects.remove(loc, do_unlink=True)
+    result = []
+    for k, (i, pos) in enumerate(plan):
+        if i is None:
+            obj = rt.add_control(root, "locNew%02d" % k, pos)
+            obj.matrix_world.translation = Vector(pos)
+        else:
+            obj = locs[i]
+        result.append(obj)
+    for k, obj in enumerate(result):   # 並び順に A, B, C, ... (名前も)
+        obj[rt.ROLE_KEY] = "tmp%02d" % k
+        obj.name = "%s_tmp%02d" % (root.name, k)
+    for k, obj in enumerate(result):
+        obj[rt.ROLE_KEY] = role(k)
+        obj.name = "%s_%s" % (root.name, role(k))
+    return result
+
+
+def _beam_mesh(name, segments, sides):
+    """輪 segments + 1 個 × 角 sides の筒 (頂点は update が置く)。"""
+    mesh = bpy.data.meshes.new(name)
+    faces = []
+    for k in range(segments):
+        for j in range(sides):
+            j1 = (j + 1) % sides
+            faces.append((k * sides + j, (k + 1) * sides + j, (k + 1) * sides + j1, k * sides + j1))
+    mesh.from_pydata([(0.0, 0.0, 0.0)] * ((segments + 1) * sides), [], faces)
+    return mesh
+
+
 def build(root, v):
     frames = mh.check_fire_frames(v)
-    mesh, _ = _bl.sphere_material(root, v, "_bulletMesh", v["color"], v["subdivisions"])
+    resize_locators(root, int(v["locator_count"]), v["path_type"] == mh.PATH_SMOOTH)
+    mat = rt.flat_material(root.name + "_mat", v["color"], 1.0, owner=root)
+    root["dfx_material"] = mat
+    segments, sides = int(v["segments"]), int(v["subdivisions"])
+    aura_mat = None
+    if v["lightning"]:   # 雷をまとう (形は update が毎フレーム選んで置く)
+        aura_mat = rt.flat_material(root.name + "_lightningMat", v["lightning_color"], 1.0, owner=root)
+        root["dfx_aura_material"] = aura_mat
+        strands = aura.tube_for(root.name, v)[0]
+        faces, n = [], 0
+        for strand in strands:
+            faces += [(n + 2 * i, n + 2 * i + 1, n + 2 * i + 3, n + 2 * i + 2) for i in range(len(strand) - 1)]
+            n += 2 * len(strand)
     for i, fire in enumerate(frames):
-        obj = bd.new_object(root, "%s_bullet_%03d" % (root.name, i + 1), mesh)
+        name = "%s_bullet_%03d" % (root.name, i + 1)
+        mesh = _beam_mesh(name + "_beam", segments, sides)
+        mesh.materials.append(mat)
+        rt.own(root, mesh)
+        obj = bd.new_object(root, name, mesh)
         obj["dfx_fire"] = float(fire)
-        obj.rotation_mode = "QUATERNION"
+        obj["dfx_beam"] = [segments, sides]
+        if aura_mat is not None:
+            add_aura_object(root, obj, name + "_lightning", faces, n, aura_mat)
     # 軌道の表示 (ロケータに付いて形が変わる)
     curve = bpy.data.curves.new(root.name + "_pathShape", "CURVE")
     curve.dimensions = "3D"
@@ -75,44 +148,54 @@ def bullets(root):
     return _bl.bullet_objects(root)
 
 
+# ---------------------------------------------------------------- 雷をまとう (ビーム・エネルギー弾で共通)
+AURA_KEY = "dfx_aura"
+
+
+def add_aura_object(root, owner, name, faces, vert_count, material):
+    """owner (弾・球) の子に、雷のメッシュ (頂点は update が置く)。"""
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata([(0.0, 0.0, 0.0)] * vert_count, [], faces)
+    mesh.materials.append(material)
+    rt.own(root, mesh)
+    obj = bd.new_object(root, name, mesh, parent=owner)
+    obj[AURA_KEY] = True
+    if hasattr(obj, "visible_shadow"):
+        obj.visible_shadow = False
+    return obj
+
+
+def aura_child(owner):
+    for c in owner.children:
+        if c.get(AURA_KEY):
+            return c
+    return None
+
+
+def write_aura(obj, co):
+    obj.data.vertices.foreach_set("co", co)
+    obj.data.update()
+
+
 # ---------------------------------------------------------------- 軌道
 class Path(object):
-    """A-B-C の軌道 (弧長で進み具合を決める)。"""
+    """ロケータを通る軌道 (弧長で進み具合を決める。Maya 版のカーブと同じ形)。"""
 
-    def __init__(self, a, b, c, smooth):
-        if smooth:
-            mid = Vector(mh.bezier_control_through(tuple(a), tuple(b), tuple(c)))
-            self.points = [a * ((1 - s) ** 2) + mid * (2 * (1 - s) * s) + c * (s * s)
-                           for s in (k / float(PATH_SAMPLES) for k in range(PATH_SAMPLES + 1))]
-        else:
-            self.points = [a, b, c]
-        self.lengths = [0.0]
-        for p, q in zip(self.points[:-1], self.points[1:]):
-            self.lengths.append(self.lengths[-1] + (q - p).length)
+    def __init__(self, points, smooth):
+        self.smooth = smooth
+        self.poly = mh.PolyPath(mh.path_points([tuple(p) for p in points], smooth))
+
+    @property
+    def total(self):
+        return self.poly.total
 
     def at(self, u):
         """弧長の割合 u (0〜1) の (位置, 進む向き)。"""
-        total = self.lengths[-1]
-        if total < 1e-12:
-            return self.points[0].copy(), Vector((1.0, 0.0, 0.0))
-        d = min(max(u, 0.0), 1.0) * total
-        k = 0
-        while k < len(self.lengths) - 2 and self.lengths[k + 1] < d:
-            k += 1
-        seg = self.lengths[k + 1] - self.lengths[k]
-        f = (d - self.lengths[k]) / seg if seg > 1e-12 else 0.0
-        p, q = self.points[k], self.points[k + 1]
-        return p.lerp(q, f), (q - p)
+        p, d = self.poly.at(u)
+        return Vector(p), Vector(d)
 
     def tangent(self, u):
-        """u の所の進む向き (前後の少し離れた点から。折れ目の手前・先ではその線の向き)。"""
-        p, d = self.at(u)
-        if len(self.points) <= 3:
-            return d
-        e = 0.5 / PATH_SAMPLES
-        a, _ = self.at(max(0.0, u - e))
-        b, _ = self.at(min(1.0, u + e))
-        return b - a if (b - a).length > 1e-12 else d
+        return Vector(self.poly.tangent(u, self.smooth))
 
 
 def travel_u(v, fire, frame):
@@ -129,11 +212,11 @@ def travel_u(v, fire, frame):
 
 def _path_at(root, v, t, cache):
     if t not in cache:
-        locs = [rt.control(root, r) for r in ROLES]
-        if any(l is None for l in locs):
+        locs = locators(root)
+        if len(locs) < 2:
             return None
         pts = [rt.matrix_world_at(l, t).translation.copy() for l in locs]
-        cache[t] = Path(pts[0], pts[1], pts[2], v["path_type"] == mh.PATH_SMOOTH)
+        cache[t] = Path(pts, v["path_type"] == mh.PATH_SMOOTH)
     return cache[t]
 
 
@@ -161,31 +244,89 @@ def sampler(root):
     return at
 
 
+def ring_frames(path, u_head, v, segments):
+    """輪ごとの (中心, 上, 横, 半径)。輪 k は beam_ring_u の所、向きは Maya 版のモーションパスと同じ
+    (前 = 進む向き、上 = ワールドの上 (Z)、横 = 前 × 上)、太さは beam_profile × 半径 (頭を丸めるかで変わる)。"""
+    round_head = bool(v.get("round_head", False))
+    us = mh.beam_ring_u(u_head, mh.beam_length(v), path.total, segments, v["radius"], round_head)
+    profile = mh.beam_profile(segments, round_head)
+    up = Vector((0.0, 0.0, 1.0))
+    out = []
+    for k, u in enumerate(us):
+        center, _ = path.at(u)
+        x = path.tangent(u)
+        x = x.normalized() if x.length > 1e-12 else Vector((1.0, 0.0, 0.0))
+        y = up - x * up.dot(x)
+        if y.length < 1e-9:
+            y = x.orthogonal()
+        y.normalize()
+        out.append((center, y, x.cross(y), v["radius"] * profile[k]))
+    return out
+
+
+def beam_vertices(path, u_head, v, segments, sides, origin):
+    """弾 1 つの頂点 (origin からの位置)。輪は ring_frames。"""
+    co = []
+    for center, y, z, r in ring_frames(path, u_head, v, segments):
+        for j in range(sides):
+            a = 2.0 * math.pi * j / sides
+            q = center + (y * math.cos(a) + z * math.sin(a)) * r - origin
+            co.extend((q.x, q.y, q.z))
+    return co
+
+
+def beam_aura_vertices(frames, strands, v, origin):
+    """ビームの雷の頂点 (origin からの位置)。Maya 版のスキン (輪 k と k + 1 に割合で乗る) と同じ式。"""
+    segments = len(frames) - 1
+    co = []
+    for strand in strands:
+        for (pos, k, w) in mh.beam_aura_points(strand, segments, v["lightning_offset"], v["lightning_width"]):
+            q = Vector()
+            for ring, weight in ((frames[k], 1.0 - w), (frames[k + 1], w)):
+                c, y, z, r = ring
+                q += (c + y * (pos[1] * r) + z * (pos[2] * r)) * weight
+            q -= origin
+            co.extend((q.x, q.y, q.z))
+    return co
+
+
 def update(root, frame):
     v = rt.read_params(root, mh.stored_params())
     cache = {}
     path = _path_at(root, v, frame, cache)
     if path is None:
         return
-    _bl.refresh_sphere(root, v["subdivisions"], v["color"])
+    mat = root.get("dfx_material")
+    if mat is not None:
+        rt.set_material(mat, v["color"])
     shape = root.get("dfx_path")
     if shape is not None:
         pts = [path.at(k / float(PATH_SAMPLES))[0] for k in range(PATH_SAMPLES + 1)]
         for sp, p in zip(shape.data.splines[0].points, pts):
             sp.co = (p.x, p.y, p.z, 1.0)
-    squashed = v["shape"] == mh.SHAPE_SQUASHED
-    radius = v["radius"]
-    size = (radius * (v["stretch"] if squashed else 1.0), radius, radius)
+    aura_mat = root.get("dfx_aura_material")
+    if aura_mat is not None:
+        rt.set_material(aura_mat, v["lightning_color"])
+    variants = aura.tube_for(root.name, v)
     hidden = _bl.hide_frames(root)
     for i, b in enumerate(bullets(root)):
-        p, d, vis = _state(root, v, b["dfx_fire"], frame, cache)
+        p, _, vis = _state(root, v, b["dfx_fire"], frame, cache)
         if not vis or _bl.is_hit(hidden, i, frame):
             b.scale = (0.0, 0.0, 0.0)
             continue
         b.location = p
-        if d.length > 1e-9:
-            b.rotation_quaternion = d.to_track_quat("X", "Z")
-        b.scale = size
+        b.rotation_euler = (0.0, 0.0, 0.0)
+        b.scale = (1.0, 1.0, 1.0)
+        segments, sides = list(b.get("dfx_beam", [8, 12]))
+        u_head = travel_u(v, b["dfx_fire"], frame)
+        co = beam_vertices(path, u_head, v, int(segments), int(sides), p)
+        b.data.vertices.foreach_set("co", co)
+        b.data.update()
+        child = aura_child(b)
+        if child is not None:
+            frames = ring_frames(path, u_head, v, int(segments))
+            write_aura(child, beam_aura_vertices(frames, variants[aura.variant_at(frame, v["lightning_interval"], i)],
+                                                 v, p))
 
 
 bd.register_builder(mh.EFFECT_TYPE, mh.stored_params, mh.LIVE_PARAMS, build, update)

@@ -15,7 +15,7 @@ from __future__ import absolute_import
 import bpy
 from mathutils import Vector, noise
 
-from ... import motion as mo
+from ... import aura, motion as mo
 from ...core import BaseTool
 from ...tools import energy_ball as me
 from .. import runtime as rt
@@ -81,9 +81,19 @@ def build(root, v):
     mat = rt.flat_material(root.name + "_mat", v["color"], 1.0, owner=root)
     mesh.materials.append(mat)
     root["dfx_material"] = mat
+    aura_mat, faces, n = None, None, 0
+    if v["lightning"]:   # 雷をまとう (形は update が毎フレーム選んで置く)
+        from . import homing as bh
+        aura_mat = rt.flat_material(root.name + "_lightningMat", v["lightning_color"], 1.0, owner=root)
+        root["dfx_aura_material"] = aura_mat
+        verts, faces = me.ball_aura_mesh(aura.sphere_for(root.name, v)[0],
+                                         v["lightning_offset"], v["lightning_width"])
+        n = len(verts)
     for start, _ in existing:
         ball = bd.new_object(root, "%s_ball_%02d" % (root.name, start[me.INDEX_ATTR] + 1), mesh, parent=start)
         ball["dfx_ball"] = True
+        if aura_mat is not None:
+            bh.add_aura_object(root, ball, ball.name + "_lightning", faces, n, aura_mat)
 
 
 def balls(root):
@@ -131,6 +141,10 @@ def update(root, frame):
     mat = root.get("dfx_material")
     if mat is not None:
         rt.set_material(mat, v["color"])
+    aura_mat = root.get("dfx_aura_material")
+    if aura_mat is not None:
+        rt.set_material(aura_mat, v["lightning_color"])
+    variants = None
     hidden = _bl.hide_frames(root)
     by_start = dict((b.parent, b) for b in balls(root))
     for i, (start, target) in enumerate(pairs(root)):
@@ -144,6 +158,15 @@ def update(root, frame):
             continue
         ball.location = local
         ball.scale = (s, s, s)
+        from . import homing as bh
+        child = bh.aura_child(ball)
+        if child is not None:   # 球の子: 球の大きさ 1 の座標で置く (Maya 版と同じ形)
+            if variants is None:
+                variants = aura.sphere_for(root.name, v)
+            index = start[me.INDEX_ATTR]
+            verts, _ = me.ball_aura_mesh(variants[aura.variant_at(frame, v["lightning_interval"], index)],
+                                         v["lightning_offset"], v["lightning_width"])
+            bh.write_aura(child, [c for p in verts for c in p])
 
 
 bd.register_builder(me.EFFECT_TYPE, me.stored_params, me.LIVE_PARAMS, build, update)

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""爆発 (Blender 版): 追尾弾・バルカン砲・エネルギー弾が、コリジョンのモデルに当たったら爆発する。
+"""爆発 (Blender 版): ビーム・バルカン砲・エネルギー弾が、コリジョンのモデルに当たったら爆発する。
 
 Maya 版 (tools/explosion.py) と同じパラメータ・同じ計算 (当たり判定の考え方と motion.py)。
     1. ぶつける相手のメッシュ (複数可。動く・回る・拡大縮小するアニメーション可) を選んで「コリジョンに指定」
@@ -60,7 +60,7 @@ class ColliderSetTool(BaseTool):
         for o in objs:
             o[COLLIDER_KEY] = True
             ctx.log(u"  %s をコリジョンにしました" % o.name)
-        ctx.log(u"  弾 (追尾弾・バルカン砲・エネルギー弾) を選んで「着弾爆発」(作成済みなら「着弾爆発を更新」) を押すと当たりを計算します。"
+        ctx.log(u"  弾 (ビーム・バルカン砲・エネルギー弾) を選んで「着弾爆発」(作成済みなら「着弾爆発を更新」) を押すと当たりを計算します。"
                 u"放電は、放電を選んで「エフェクトを更新」で当たりを計算し直します")
         return [o.name for o in objs]
 
@@ -189,7 +189,7 @@ class ExplosionTool(BaseTool):
         if done and not sources:
             return done
         if not sources:
-            raise ToolError(u"爆発させる弾 (追尾弾・バルカン砲・エネルギー弾のルートか、その中の弾) を選択してください")
+            raise ToolError(u"爆発させる弾 (ビーム・バルカン砲・エネルギー弾のルートか、その中の弾) を選択してください")
         if not colliders():
             raise ToolError(u"コリジョンがありません。ぶつける相手のモデルを選んで「コリジョンに指定」を押してください")
         cam = wx.choose_camera(bpy.context)

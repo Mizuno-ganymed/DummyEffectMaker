@@ -20,10 +20,11 @@
 """
 from __future__ import absolute_import
 
+from .. import aura
 from ..core import BaseTool, Param, ToolError
 
 EFFECT_TYPE = "energy_ball"
-TAB = u"射撃"   # 追尾弾・バルカン砲と同じタブ
+TAB = u"射撃"   # ビーム・バルカン砲と同じタブ
 CATEGORY = u"エネルギー弾"
 
 EASE_ACCEL = u"加速"
@@ -32,10 +33,10 @@ AFTER_VANISH = u"消える"
 AFTER_STAY = u"目標に残る"
 
 LIVE_PARAMS = ("radius", "color", "jitter", "jitter_speed", "appear_frames",
-               "fly_ease", "after_hit")
+               "fly_ease", "after_hit") + aura.LIVE
 # 個数は「更新」で反映。タイミング・配置は球を追加するときの初期値
 REBUILD_PARAMS = ("count", "appear_start", "charge_frames", "fly_frames", "stagger",
-                  "spacing", "target_distance")
+                  "spacing", "target_distance") + aura.REBUILD
 
 # 発射位置ロケータに付ける、球ごとのタイミング
 BALL_ATTRS = (("dfx_appear_start", u"出現開始フレーム"),
@@ -112,7 +113,7 @@ class EnergyBallTool(BaseTool):
               tooltip=u"発射位置を X 方向に並べる間隔 (作成・追加時の初期値)"),
         Param("target_distance", u"目標までの距離", 10.0, step=1.0,
               tooltip=u"目標を +Z 方向にどれだけ離して置くか (作成・追加時の初期値)"),
-    ]
+    ] + aura.params()
 
     def run(self, ctx, **v):
         from maya import cmds
@@ -274,6 +275,15 @@ def build_effect(cmds, mu, root, pairs):
     owned.extend([shader, sg])
 
     balls = []
+    lightning = cmds.getAttr(root + ".dfx_lightning") if cmds.attributeQuery(
+        "dfx_lightning", node=root, exists=True) else False
+    aura_meshes = []
+    if lightning:   # 雷をまとう: 形 (VARIANTS 通り) と雷のマテリアル (色はすぐ反映)
+        values = mu.read_param_values(root, stored_params())
+        sphere_variants = aura.sphere_for(prefix, values)
+        aura_shader, aura_sg = mu.create_surface_shader(prefix + "_lightningMat", values["lightning_color"])
+        cmds.connectAttr(root + ".dfx_lightning_color", aura_shader + ".outColor", force=True)
+        owned.extend([aura_shader, aura_sg])
     for start, target in pairs:
         index = cmds.getAttr(start + "." + INDEX_ATTR)
         name = "%s_ball_%02d" % (prefix, index + 1)
@@ -290,16 +300,56 @@ def build_effect(cmds, mu, root, pairs):
         cmds.connectAttr(start + ".worldInverseMatrix[0]", mm + ".matrixIn[1]")
         dm = cmds.createNode("decomposeMatrix", name="%s_targetLocal_%02d" % (prefix, index + 1))
         cmds.connectAttr(mm + ".matrixSum", dm + ".inputMatrix")
+        meshes = []
+        if lightning:
+            meshes = _build_ball_aura(cmds, name, ball, sphere_variants, values, owned)
+            aura_meshes.extend(meshes)
+        from .homing import _aura_expression
         expr = cmds.expression(name="%s_motion_%02d" % (prefix, index + 1),
-                               string=_expression(root, start, ball, dm, index),
+                               string=_expression(root, start, ball, dm, index)
+                               + _aura_expression(prefix, [_short(m) for m in meshes], index),
                                alwaysEvaluate=True, unitConversion="all")
         owned.extend([mm, dm, expr])
     cmds.sets(balls, edit=True, forceElement=sg)
+    if aura_meshes:
+        cmds.sets(aura_meshes, edit=True, forceElement=aura_sg)
 
     owned = [n for n in owned if cmds.objExists(n)]
     mu.tag(*owned)
     mu.own(root, *owned)
     return balls
+
+
+def ball_aura_mesh(strands, offset, width):
+    """球 (半径 1) にまとわりつく雷 (形 1 つ) の帯の (頂点, 面)。球の子なので、球と一緒に大きくなる。"""
+    verts, faces = [], []
+    for strand in strands:
+        pts = [tuple(c * offset for c in d) for d in strand]
+        vs, fs = aura.ribbon(pts, strand, width)
+        base = len(verts)
+        verts.extend(vs)
+        faces.extend(tuple(base + i for i in f) for f in fs)
+    return verts, faces
+
+
+def _build_ball_aura(cmds, name, ball, variants, v, owned):
+    """球 1 つの雷 (形ごとに 1 つのメッシュ。球の子)。どの形を出すかはエクスプレッション。"""
+    from maya.api import OpenMaya as om
+    meshes = []
+    for vi, strands in enumerate(variants):
+        verts, faces = ball_aura_mesh(strands, v["lightning_offset"], v["lightning_width"])
+        xform = cmds.ls(cmds.createNode("transform", name="%s_lightning_%d" % (name.split("|")[-1], vi + 1),
+                                        parent=ball), long=True)[0]
+        sel = om.MSelectionList()
+        sel.add(xform)
+        om.MFnMesh().create([om.MPoint(*p) for p in verts], [len(f) for f in faces],
+                            [i for f in faces for i in f], parent=sel.getDependNode(0))
+        shape = cmds.listRelatives(xform, shapes=True, fullPath=True)[0]
+        for attr in ("castsShadows", "receiveShadows"):
+            cmds.setAttr(shape + "." + attr, 0)
+        owned.append(xform)
+        meshes.append(xform)
+    return meshes
 
 
 def _expression(root, start, ball, dm, index):

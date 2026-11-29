@@ -24,6 +24,7 @@
   - 粒は `wx.chunked_expressions` で 10 個ずつのエクスプレッション。出力は `wx.mel_store_transform`
     ($p / 正規直交の $X $Y $Z / $S / $vis)
 - `dummy_effect_maker/composition.py` … 構図ガイドの線と使い方の文章 (Maya / Blender / 使い方のウインドウで共通。画面の (u, v) で書く)
+- `dummy_effect_maker/aura.py` … 弾にまとわりつく雷 (ビーム・エネルギー弾の「雷をまとう」) の形とパラメータ (Maya / Blender で共通)
 - `dummy_effect_maker/tab_notes.py` … タブの一番上に出す説明 (タブ名 → 文。ランチャーと Blender のサイドバーで共通)。タブに説明を足す時はここだけ
 - Blender は Z が上。motion.py に渡す前に `mo.yup_vector` / `_wx.yup(matrix)` で Y が上に直す
 - `catalog.py` … 全部の種類の一覧 (書き出し・アトリビュートエディタ・プリセットが使う)
@@ -68,7 +69,7 @@
   (`wx.mel_ortho` は宣言を含むので、ブロックの中で外の変数に使わない)
 - **Maya 2027 では addDoubleLinear の種類名が `addDL`** (`cmds.nodeType` の結果)。種類名で探す所は両方入れる
 - **motionPath の uValue にアニメーションカーブを直接つなぐと、キーごとに位置マーカーができる**。
-  後から setAttr で隠すとリドゥで Maya が落ちる。間に中継ノードを挟む (追尾弾の `*_uRelay`)
+  後から setAttr で隠すとリドゥで Maya が落ちる。間に中継ノードを挟む (ビーム (旧名: 追尾弾) の `*_uRelay`)
 - **インスタンスごとにマテリアルを変えると Arnold で表示されない**。色を変えるなら、色ごとに別のメッシュ (元) を作る
 - 透明度は `outTransparency`。surfaceShader の色に不透明度を掛けない (`wx.flat_shader` の説明)
 - transform の `boundingBoxMin/Max` は**親の空間** (シェイプのものはローカル)

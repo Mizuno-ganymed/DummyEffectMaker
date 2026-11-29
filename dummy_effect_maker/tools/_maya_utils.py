@@ -466,6 +466,11 @@ def delete_owned(root):
     nodes = cmds.listConnections(root + "." + OWNED_ATTR, source=True,
                                  destination=False) or []
     nodes = cmds.ls(nodes, long=True) or []
+    # 先にエクスプレッションを消す (消している途中のノードを読んで、エラーを出さないように)
+    exprs = cmds.ls(nodes, type="expression") or []
+    if exprs:
+        cmds.delete(exprs)
+        nodes = [n for n in nodes if cmds.objExists(n)]
     dag = [n for n in nodes if cmds.objectType(n, isAType="dagNode")]
     if dag:
         cmds.delete(dag)

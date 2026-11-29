@@ -65,7 +65,7 @@ def test_discover_finds_tools_without_maya():
                               on_error=lambda m, tb: errors.append(m))
     assert errors == []
     labels = [t.label for t in tools]
-    assert u"追尾弾" in labels
+    assert u"ビーム" in labels
     # 補助モジュール (_maya_utils) はツールとして読み込まれない
     assert all(not type(t).__module__.endswith("_maya_utils") for t in tools)
     groups = registry.group_by_category(tools)
@@ -105,6 +105,137 @@ def test_homing_bezier_passes_through_b():
     p1 = homing.bezier_control_through(a, b, c)
     mid = tuple(0.25 * a[i] + 0.5 * p1[i] + 0.25 * c[i] for i in range(3))
     assert mid == pytest.approx(b)
+
+
+def test_beam_path_goes_through_every_locator():
+    import math
+    pts = homing.initial_locator_positions(4, 9.0, 3.0)
+    assert pts[0] == (0.0, 0.0, 0.0) and pts[-1] == (9.0, 0.0, 0.0)
+    assert abs(pts[1][1] - 3.0 * math.sin(math.pi / 3)) < 1e-12           # 山なり (Y が上)
+    assert homing.initial_locator_positions(3, 10.0, 2.0, up=2)[1] == (5.0, 0.0, 2.0)   # Blender は Z
+    for smooth in (True, False):
+        cvs = homing.path_control_points(pts, smooth)
+        assert len(cvs) == (3 * (len(pts) - 1) + 1 if smooth else len(pts))
+        assert len(homing.path_knots(len(pts), smooth)) == len(cvs) + (2 if smooth else 0)
+        line = homing.path_points(pts, smooth)
+        for p in pts:   # 全部のロケータを通る
+            assert min(sum((a - b) ** 2 for a, b in zip(p, q)) for q in line) < 1e-18
+    # 2 個ならまっすぐ
+    path = homing.PolyPath(homing.path_points([(0, 0, 0), (6, 0, 0)], True))
+    assert abs(path.total - 6.0) < 1e-9 and abs(path.at(0.5)[0][0] - 3.0) < 1e-9
+
+
+def test_beam_rings_follow_the_path():
+    v = {"radius": 0.2, "stretch": 5.0, "shape": homing.SHAPE_SQUASHED}
+    assert abs(homing.beam_length(v) - 2.0) < 1e-12
+    assert abs(homing.beam_length(dict(v, shape=homing.SHAPE_SPHERE)) - 0.4) < 1e-12
+    prof = homing.beam_profile(8)
+    assert prof[0] == prof[-1] == 0.0 and prof[4] == 1.0 and len(prof) == 9
+    us = homing.beam_ring_u(0.5, 2.0, 10.0, 8)
+    assert us[0] == 0.5 and abs(us[-1] - 0.3) < 1e-12 and all(a > b for a, b in zip(us, us[1:]))
+    assert homing.beam_ring_u(0.05, 2.0, 10.0, 4)[-1] == 0.0   # 発射直後は軌道の端で縮む
+
+
+def test_beam_defaults():
+    """ビームの既定値 (ユーザーのプリセット Beam_def.json と同じ)。雷の既定値はビームだけ (エネルギー弾は今のまま)。"""
+    from dummy_effect_maker.tools import energy_ball, vulcan
+    d = dict((p.name, p.default) for p in homing.HomingTool.params)
+    want = {"color": (1.0, 0.75, 0.3), "end_frame": 1.0, "interval": 2.0, "lightning": True,
+            "lightning_color": (1.0, 0.0, 0.0), "lightning_count": 16, "lightning_interval": 3.0,
+            "lightning_jag": 0.61, "lightning_length": 0.215, "lightning_offset": 1.68, "lightning_points": 19,
+            "lightning_width": 0.244, "locator_count": 4, "min_speed": 30.0, "path_type": homing.PATH_SMOOTH,
+            "radius": 0.2, "round_head": True, "segments": 20, "shape": homing.SHAPE_SQUASHED,
+            "speed_mode": homing.SPEED_CONSTANT, "start_frame": 0.0, "stretch": 20.0, "subdivisions": 16,
+            "travel_frames": 10.0, "length": 10.0, "height": 2.0}
+    assert d == want, dict((k, (d.get(k), v)) for k, v in want.items() if d.get(k) != v)
+    e = dict((p.name, p.default) for p in energy_ball.EnergyBallTool.params)
+    assert e["lightning"] is False and e["lightning_count"] == 4 and e["lightning_color"] == (0.75, 0.9, 1.0)
+    vd = dict((p.name, p.default) for p in vulcan.VulcanTool.params)
+    assert (vd["start_frame"], vd["end_frame"], vd["subdivisions"], vd["min_speed"]) == (1.0, 48.0, 12, 30.0)
+
+
+def test_beam_round_head():
+    import math
+    lay = homing.beam_layout(10, True)
+    cap = (2 * 10) // 5
+    # 頭は半球: 先頭 0 → 頭の付け根 (距離 = 頭の半径、太さ 1)、後ろの端は太さ 0
+    assert lay[0] == (0.0, 0.0, 0.0) and abs(lay[cap][1] - 1.0) < 1e-12 and abs(lay[cap][2] - 1.0) < 1e-12
+    assert lay[-1] == (1.0, 0.0, 0.0)
+    for a, b, p in lay[:cap + 1]:   # 半球: 距離 h (1 - cos)、太さ sin → (1 - b)² + p² = 1
+        assert a == 0.0 and abs((1 - b) ** 2 + p * p - 1.0) < 1e-12
+    assert all(x[2] >= y[2] - 1e-12 for x, y in zip(lay[cap:], lay[cap + 1:]))   # 後ろへ細くなる
+    # 丸めない時は今までと同じ (等間隔・楕円)
+    plain = homing.beam_layout(8, False)
+    assert [round(a, 12) for a, _, _ in plain] == [round(k / 8.0, 12) for k in range(9)]
+    assert homing.beam_profile(8) == [p for _, _, p in plain]
+    # 頭の半径は 半径 と 長さの半分 の小さい方。輪の位置は 長さ × a + 頭の半径 × b
+    assert homing.beam_head_radius(0.5, 3.0) == 0.5 and homing.beam_head_radius(0.5, 0.6) == 0.3
+    us = homing.beam_ring_u(0.9, 3.0, 10.0, 10, 0.5, True)
+    assert all(abs(u - (0.9 - (a * 3.0 + b * 0.5) / 10.0)) < 1e-12 for u, (a, b, _) in zip(us, lay))
+    assert math.isclose(us[cap], 0.9 - 0.05)   # 頭の付け根は先頭から頭の半径だけ後ろ
+
+
+def test_lightning_aura_shapes():
+    import math
+    from dummy_effect_maker import aura
+    from dummy_effect_maker.tools import energy_ball
+    # 形は VARIANTS 通り。同じシードなら同じ、形ごとに違う
+    tube = aura.tube_strands("dfx_homing1", 4, 0.5)
+    assert len(tube) == aura.VARIANTS and all(len(v) == 4 for v in tube)
+    assert tube == aura.tube_strands("dfx_homing1", 4, 0.5) and tube[0] != tube[1]
+    assert all(0.0 < t <= 1.0 for v in tube for s in v for t, _ in s)
+    sph = aura.sphere_strands("dfx_energy1", 3, 0.5)
+    assert all(abs(math.sqrt(sum(c * c for c in p)) - 1.0) < 1e-9 for v in sph for s in v for p in s)
+    # 雷の細かさ (点の数) と長さ (ビーム: 弾の長さの割合 / 球: 225 度 × 長さ。どちらも ±20%)
+    tube = aura.tube_strands("x", 5, 0.5, points=17, length=0.4)
+    assert all(len(s) == 17 for v in tube for s in v)
+    spans = [s[-1][0] - s[0][0] for v in tube for s in v]
+    assert all(0.4 * 0.8 - 1e-9 <= d <= 0.4 * 1.2 + 1e-9 for d in spans) and max(spans) - min(spans) > 0.01
+    assert all(0.0 <= s[0][0] and s[-1][0] <= 1.0 for v in tube for s in v)   # 弾からはみ出さない
+    sph = aura.sphere_strands("x", 5, 0.0, points=6, length=0.5)
+    angles = [math.degrees(math.acos(max(-1.0, min(1.0, sum(a * b for a, b in zip(s[0], s[-1]))))))
+              for v in sph for s in v]
+    assert all(len(s) == 6 for v in sph for s in v)
+    assert all(225 * 0.5 * 0.8 - 1e-6 <= a <= 225 * 0.5 * 1.2 + 1e-6 for a in angles), angles
+    v = {"lightning_count": 2, "lightning_jag": 0.3, "lightning_points": 7, "lightning_length": 0.5}
+    assert aura.tube_for("s", v) == aura.tube_strands("s", 2, 0.3, 7, 0.5)
+    assert aura.sphere_for("s", v) == aura.sphere_strands("s", 2, 0.3, 7, 0.5)
+    sph = aura.sphere_strands("dfx_energy1", 3, 0.5)
+    # 切り替え: 間隔ごとに順に、弾ごとにずらす
+    assert [aura.variant_at(f, 2.0) for f in range(0, 12, 2)] == [0, 1, 2, 0, 1, 2]
+    assert aura.variant_at(5, 2.0, 1) == (aura.variant_at(5, 2.0) + 1) % aura.VARIANTS
+    # 帯: 点ごとに 2 頂点、幅のぶんだけ離れる
+    verts, faces = aura.ribbon([(1, 0, 0), (0, 1, 0)], [(1, 0, 0), (0, 1, 0)], 0.1)
+    assert len(verts) == 4 and faces == [(0, 1, 3, 2)]
+    assert abs(math.sqrt(sum((a - b) ** 2 for a, b in zip(verts[0], verts[1]))) - 0.1) < 1e-12
+    # ビーム: 輪の座標 (半径 1) で、離れ具合の所。輪 k と k+1 に割合で乗る
+    pts = homing.beam_aura_points([(0.5, 0.0), (0.95, 1.0)], 8, 1.2, 0.1)
+    assert len(pts) == 4 and pts[0][1:] == (4, 0.0) and pts[2][1] == 7
+    assert all(abs(math.hypot(p[1], p[2]) - math.hypot(1.2, 0.05)) < 1e-12 for p, _, _ in pts)
+    # エネルギー弾: 球 (半径 1) の離れ具合の所
+    verts, faces = energy_ball.ball_aura_mesh(sph[0], 1.3, 0.05)
+    assert len(verts) == 3 * aura.STRAND_POINTS * 2 and len(faces) == 3 * (aura.STRAND_POINTS - 1)
+    assert all(abs(math.sqrt(sum(c * c for c in v)) - math.hypot(1.3, 0.025)) < 1e-9 for v in verts)
+    # パラメータは両方に (色・変わる間隔はすぐ反映、ほかは更新)
+    for mod in (homing, energy_ball):
+        names = [p.name for p in mod.stored_params()]
+        assert all(k in names for k in aura.EFFECT_KEYS)
+        assert set(aura.LIVE) <= set(mod.LIVE_PARAMS) and set(aura.REBUILD) <= set(mod.REBUILD_PARAMS)
+
+
+def test_beam_locator_count_can_change():
+    pts = homing.initial_locator_positions(3, 10.0, 2.0)
+    more = homing.resize_locator_positions(pts, True, 5)
+    assert [i for i, _ in more] == [0, None, 1, None, 2]   # 元の点はそのまま、間に足す
+    line = homing.path_points(pts, True)
+    for i, p in more:
+        if i is None:   # 足した点は今の軌道の上
+            assert min(homing._point_segment_distance(p, a, b) for a, b in zip(line, line[1:])) < 1e-9
+    back = homing.resize_locator_positions([p for _, p in more], True, 3)
+    assert [i for i, _ in back] == [0, 2, 4]   # 足した点を消して元の 3 点に戻る
+    two = homing.resize_locator_positions(pts, True, 2)
+    assert [i for i, _ in two] == [0, 2]   # 最初と最後は残す
+    assert len(homing.resize_locator_positions(pts, False, 30)) == homing.MAX_LOCATORS
 
 
 def test_homing_params_are_consistent():
@@ -193,12 +324,12 @@ def test_tools_are_grouped_into_tabs():
     assert sorted(type(t).__name__ for t in hidden) == ["DeleteSelectedEffectsTool", "PresetLoadTool",
                                                          "PresetSaveTool"]
     assert not any(u"パラメータ" in label for _, labels in tabs + menus for label in labels)
-    # 射撃タブ: 追尾弾・バルカン砲・エネルギー弾を項目 (グループ) に分ける
+    # 射撃タブ: ビーム・バルカン砲・エネルギー弾を項目 (グループ) に分ける
     assert dict(tabs)[u"射撃"] == [
-        u"追尾弾", u"追尾弾を更新", u"バルカン砲", u"バルカン砲を更新", u"エネルギー弾", u"エネルギー弾を更新",
+        u"ビーム", u"ビームを更新", u"バルカン砲", u"バルカン砲を更新", u"エネルギー弾", u"エネルギー弾を更新",
         u"コリジョンに指定", u"コリジョンを解除", u"着弾爆発", u"着弾爆発を更新", u"着弾爆発を外す"]
     shooting = [t for t in tools if t.tab == u"射撃" and not t.hidden]
-    assert [c for c, _ in registry.group_by_category(shooting)] == [u"追尾弾", u"バルカン砲", u"エネルギー弾", u"着弾爆発"]
+    assert [c for c, _ in registry.group_by_category(shooting)] == [u"ビーム", u"バルカン砲", u"エネルギー弾", u"着弾爆発"]
 
 
 def test_menu_tools_are_not_in_tabs():
@@ -523,7 +654,7 @@ def test_preset_roundtrip_keeps_every_value():
     params = homing.stored_params()
     values = dict((p.name, p.default) for p in params)
     values.update(radius=0.35, color=(0.0, 1.0, 0.5), shape=homing.SHAPE_SQUASHED,
-                  path_type=homing.PATH_LINEAR, subdivisions=20, use_instance=False)
+                  path_type=homing.PATH_LINEAR, subdivisions=20, segments=12, locator_count=5)
     with _TempDir() as d:
         path = os.path.join(d, u"テスト.json")
         presets.save_preset(path, homing.EFFECT_TYPE, params, values)

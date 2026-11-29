@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""爆発: 追尾弾・バルカン砲・エネルギー弾が、コリジョンに指定したモデルに当たったら爆発する。
+"""爆発: ビーム・バルカン砲・エネルギー弾が、コリジョンに指定したモデルに当たったら爆発する。
 
 使い方:
     1. ぶつける相手のモデル (ローポリで自由にモデリングしてよい。複数可) を選んで「コリジョンに指定」
        移動・回転・拡大縮小のアニメーションをしていてよい (変形するメッシュは作成時の形で判定)
-    2. 追尾弾・バルカン砲・エネルギー弾 (ルートか、その中の弾) を選んで「着弾爆発」
+    2. ビーム・バルカン砲・エネルギー弾 (ルートか、その中の弾) を選んで「着弾爆発」
        弾の通り道を 1 フレームを細かく分けてたどり、最初に当たった所で爆発する。当たった弾は消える
     3. 弾やコリジョンを動かした・アニメーションを変えたら「着弾爆発を更新」(当たる所を計算し直す)
 
@@ -117,7 +117,7 @@ class ColliderSetTool(BaseTool):
                 cmds.addAttr(node, longName=COLLIDER_ATTR, attributeType="bool", defaultValue=True)
             cmds.setAttr(node + "." + COLLIDER_ATTR, True)
             ctx.log(u"  %s をコリジョンにしました" % wx.short(node))
-        ctx.log(u"  弾 (追尾弾・バルカン砲・エネルギー弾) を選んで「着弾爆発」(作成済みなら「着弾爆発を更新」) を押すと当たりを計算します。"
+        ctx.log(u"  弾 (ビーム・バルカン砲・エネルギー弾) を選んで「着弾爆発」(作成済みなら「着弾爆発を更新」) を押すと当たりを計算します。"
                 u"放電は、放電を選んで「天候を更新」で当たりを計算し直します")
         return nodes
 
@@ -149,7 +149,7 @@ class ExplosionTool(BaseTool):
     tab = SHOOT_TAB
     category = SHOOT_CATEGORY
     order = 904
-    tooltip = (u"選択した追尾弾・バルカン砲・エネルギー弾が、コリジョンに当たった所で爆発します。\n"
+    tooltip = (u"選択したビーム・バルカン砲・エネルギー弾が、コリジョンに当たった所で爆発します。\n"
                u"当たった弾は消えます。閃光・衝撃波の輪・火の玉・煙・火花の大きさや色は後から変えられます。\n"
                u"弾やコリジョンを動かしたら「着弾爆発を更新」で当たりを計算し直します。")
     params = _explosion_params()
@@ -293,14 +293,16 @@ def bullet_roots(cmds, mu):
     roots = [r for r in mu.selected_effect_roots()
              if cmds.getAttr(r + "." + mu.EFFECT_TYPE_ATTR) in BULLET_TYPES]
     if not roots:
-        raise ToolError(u"爆発させる弾 (追尾弾・バルカン砲・エネルギー弾のルートか、その中の弾) を選択してください")
+        raise ToolError(u"爆発させる弾 (ビーム・バルカン砲・エネルギー弾のルートか、その中の弾) を選択してください")
     return roots
 
 
 def bullets_of(cmds, root):
     nodes = cmds.listRelatives(root, allDescendents=True, type="transform", fullPath=True) or []
+    # ビームの弾は、先頭 (_bullet_NNN) の子に曲がるメッシュがある
     found = [n for n in nodes if BULLET_NAME.search(n.split("|")[-1])
-             and cmds.listRelatives(n, shapes=True, type="mesh")]
+             and (cmds.listRelatives(n, shapes=True, type="mesh")
+                  or cmds.listRelatives(n, allDescendents=True, type="mesh"))]
     return sorted(found, key=lambda n: n.split("|")[-1])
 
 

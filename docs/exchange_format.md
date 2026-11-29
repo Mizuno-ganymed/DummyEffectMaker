@@ -132,7 +132,7 @@ Unreal への変換 (読み込み時。Unreal は左手系・Z が上・セン�
 
 | 分類 | 種類 |
 | --- | --- |
-| bullets | homing (追尾弾), vulcan (バルカン砲), energy_ball (エネルギー弾) |
+| bullets | homing (ビーム。旧名: 追尾弾。弾の先頭の通り道), vulcan (バルカン砲), energy_ball (エネルギー弾) |
 | camera | focus_lines (集中線), speed_lines (スピードライン), camera_shake (画ぶれ), hand_shake (手ブレ) |
 | burst | shockwave (衝撃波), explosion (爆発) |
 | motion | afterimage (残像), smear (スミア), trail (軌跡) |

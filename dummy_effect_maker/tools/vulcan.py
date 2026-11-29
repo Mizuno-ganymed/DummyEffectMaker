@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """バルカン砲: 発射位置から目標へ、まっすぐ弾を一定間隔で撃ち続ける。
 
-追尾弾との違い:
-    追尾弾は軌道カーブがロケータにつながっているので、飛んでいる最中の弾も
+ビームとの違い:
+    ビームは軌道カーブがロケータにつながっているので、飛んでいる最中の弾も
     ロケータを動かすと軌道が変わる。
     バルカン砲の弾は「発射したフレームでのロケータの位置」を使って飛ぶので、
     発射後にロケータが動いても、その弾の軌道は変わらない
@@ -59,13 +59,13 @@ def bullet_position(muzzle, target, frame, fire, travel, mode=SPEED_CONSTANT,
 
 
 def bullet_visible(frame, fire, travel):
-    """発射フレームに出現し、着弾した次のフレームで消える (追尾弾と同じ)。"""
+    """発射フレームに出現し、着弾した次のフレームで消える (ビームと同じ)。"""
     return fire <= frame < fire + travel + 1
 
 
 # ---------------------------------------------------------------- ツール
 def _param(name, **overrides):
-    """追尾弾と共通のパラメータ (既定値だけ変えたものを含む)。"""
+    """ビーム (homing) と共通のパラメータ (既定値だけ変えたものを含む)。"""
     base = dict((p.name, p) for p in homing.HomingTool.params)[name]
     kw = dict(label=base.label, default=base.default, kind=base.kind,
               minimum=base.minimum, maximum=base.maximum, step=base.step,
@@ -81,24 +81,27 @@ class VulcanTool(BaseTool):
     order = 20
     tooltip = (u"発射位置と目標のロケータと、まっすぐ飛ぶ弾をまとめて作成します。\n"
                u"弾は発射した時点のロケータの位置へ飛ぶので、発射後にロケータを\n"
-               u"動かしても、飛んでいる弾の軌道は変わりません (追尾弾との違い)。\n"
+               u"動かしても、飛んでいる弾の軌道は変わりません (ビームとの違い)。\n"
                u"作成後はルート (dfx_vulcanN) のチャンネルボックスで調整できます。")
     params = [
         Param("length", u"発射位置〜目標の距離", 20.0, minimum=0.01,
               tooltip=u"作成時のロケータの配置 (発射位置は原点、目標は X 方向にこの距離)"),
-        _param("start_frame"),
-        _param("end_frame"),
+        _param("start_frame", default=1.0),
+        _param("end_frame", default=48.0),
         _param("interval", default=1.0),
         _param("travel_frames", default=6.0,
                tooltip=u"1 発が発射位置から目標に届くまでの時間"),
-        _param("speed_mode"),
-        _param("min_speed"),
+        _param("speed_mode", default=SPEED_CONSTANT),
+        _param("min_speed", default=30.0),
         _param("shape", default=SHAPE_SQUASHED),
         _param("radius", default=0.08),
         _param("stretch", default=4.0),
-        _param("subdivisions"),
+        _param("subdivisions", label=u"球の分割数", default=12,
+               tooltip=u""),
         _param("color", default=(1.0, 0.85, 0.4)),
-        _param("use_instance"),
+        Param("use_instance", u"インスタンスで作成", True,
+              tooltip=u"ON: 弾は元メッシュのインスタンス (軽い。元メッシュを"
+                      u"編集すると全弾に反映)"),
     ]
 
     def run(self, ctx, **v):

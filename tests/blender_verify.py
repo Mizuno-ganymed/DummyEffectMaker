@@ -60,10 +60,19 @@ from dummy_effect_maker.tools import homing, shockwave as sw, vulcan as mv  # no
 from dummy_effect_maker.core import exchange as xc  # noqa: E402
 
 
+# ビームのテストは、この値を既定として作る (期待値の計算がこの値を前提にしている)。
+# ツールの本当の既定値 (HomingTool.params) は単体テストで確かめる
+HOMING_TEST_DEFAULTS = dict(locator_count=3, start_frame=1.0, end_frame=48.0, travel_frames=8.0,
+                            shape=u"球体", radius=0.1, stretch=3.0, round_head=False, segments=8,
+                            subdivisions=12, lightning=False)
+
+
 def op(tool_cls, **values):
     """ツールのオペレーターを、オプションを指定して実行する (ボタンと同じ)。"""
     tool = [t for t in ui._TOOLS if isinstance(t, tool_cls)][0]
     tool.reset_values()
+    if tool_cls.__name__ == "HomingTool":   # ビームは、テスト用の既定値の上に指定した値
+        values = dict(HOMING_TEST_DEFAULTS, **values)
     tool.set_values(values)
     idname = ui.operator_idname(tool)
     cat, name = idname.split(".")
@@ -77,8 +86,8 @@ def b01_register():
           set([u"バルカン砲", u"衝撃波", u"エフェクトを更新", u"ダミーエフェクトを全削除", u"書き出し (Unreal 用)"])
           <= set(labels), str(labels))
     shooting = [(t.label, t.category) for t in ui._TOOLS if t.tab == u"射撃"]
-    check("登録: 射撃タブに追尾弾・バルカン砲・エネルギー弾 (項目ごと)",
-          [c for _, c in shooting if _ in (u"追尾弾", u"バルカン砲", u"エネルギー弾")] == [u"追尾弾", u"バルカン砲", u"エネルギー弾"]
+    check("登録: 射撃タブにビーム・バルカン砲・エネルギー弾 (項目ごと)",
+          [c for _, c in shooting if _ in (u"ビーム", u"バルカン砲", u"エネルギー弾")] == [u"ビーム", u"バルカン砲", u"エネルギー弾"]
           and not [t for t in ui._TOOLS if t.tab in (u"ツール", u"エネルギー弾")], str(shooting))
     tabs = dict((t.label, (t.tab, t.category)) for t in ui._TOOLS)
     check("登録: 着弾爆発とコリジョンは射撃タブ、爆発 (単体)・核爆発は爆発タブ",
@@ -463,22 +472,59 @@ def b09_homing_energy():
     op(bh.HomingTool, length=10.0, height=2.0, start_frame=1.0, end_frame=9.0, interval=4.0, travel_frames=8.0)
     root = bpy.data.objects.get("dfx_homing1")
     bl = bh.bullets(root)
-    check("追尾弾: A / B / C・弾 3 発・軌道の表示", len(bl) == 3 and all(rt.control(root, r) for r in bh.ROLES)
+    check("ビーム: ロケータ A / B / C (既定 3 個)・弾 3 発・軌道の表示", len(bl) == 3
+          and [l[rt.ROLE_KEY] for l in bh.locators(root)] == ["locA", "locB", "locC"]
           and bpy.data.objects.get("dfx_homing1_path") is not None
           and near(rt.control(root, "locB").location, (5, 0, 2)))
     bpy.context.scene.frame_set(1)
     p0 = tuple(bl[0].matrix_world.translation)
     bpy.context.scene.frame_set(5)
     p_mid = tuple(bl[0].matrix_world.translation)
-    fwd = bl[0].matrix_world.to_3x3().col[0].normalized()
+    v = rt.read_params(root, mh.stored_params())
+    path = bh._path_at(root, v, 5, {})
+    us = mh.beam_ring_u(bh.travel_u(v, bl[0]["dfx_fire"], 5), mh.beam_length(v), path.total, int(v["segments"]))
+    sides = int(v["subdivisions"])
+    co = [bl[0].matrix_world @ vv.co for vv in bl[0].data.vertices]
+    ring_err = max((sum(co[k * sides:(k + 1) * sides], Vector()) / sides - path.at(u)[0]).length
+                   for k, u in enumerate(us))
     bpy.context.scene.frame_set(9)
     p_end = tuple(bl[0].matrix_world.translation)
-    check("追尾弾: A から出て、半分の時間で B (なめらか・等速)、C に着く", near(p0, (0, 0, 0)) and near(p_mid, (5, 0, 2), 2e-3)
+    check("ビーム: A から出て、半分の時間で B (なめらか・等速)、C に着く", near(p0, (0, 0, 0)) and near(p_mid, (5, 0, 2), 2e-3)
           and near(p_end, (10, 0, 0)), str((p0, p_mid, p_end)))
-    check("追尾弾: 進む向きにローカル X (B では水平)", near(fwd, (1, 0, 0), 1e-2), str(tuple(fwd)))
+    check("ビーム: 弾は軌道に沿って曲がる (輪の中心が軌道の上。Maya 版と同じ計算)", ring_err < 1e-4, str(ring_err))
+    root["dfx_round_head"] = True
+    bpy.context.scene.frame_set(5)
+    v = rt.read_params(root, mh.stored_params())
+    us = mh.beam_ring_u(bh.travel_u(v, bl[0]["dfx_fire"], 5), mh.beam_length(v), path.total, int(v["segments"]),
+                        v["radius"], True)
+    prof = mh.beam_profile(int(v["segments"]), True)
+    co = [bl[0].matrix_world @ vv.co for vv in bl[0].data.vertices]
+    centers = [sum(co[k * sides:(k + 1) * sides], Vector()) / sides for k in range(len(us))]
+    radii = [max((q - c).length for q in co[k * sides:(k + 1) * sides]) for k, c in enumerate(centers)]
+    check("ビーム: 頭を丸める (すぐ反映。輪の位置・太さが Maya 版と同じ計算)",
+          max((c - path.at(u)[0]).length for c, u in zip(centers, us)) < 1e-4
+          and max(abs(r - v["radius"] * p) for r, p in zip(radii, prof)) < 1e-5)
+    root["dfx_round_head"] = False
+    # 雷をまとう: 弾の子の雷の頂点が、Maya 版のスキンと同じ式 (beam_aura_vertices)
+    from dummy_effect_maker import aura
+    root["dfx_lightning"] = True
+    select(root)
+    op(bscene.UpdateEffectsTool)
+    bl = bh.bullets(root)
+    bpy.context.scene.frame_set(5)
+    v = rt.read_params(root, mh.stored_params())
+    child = bh.aura_child(bl[0])
+    path = bh._path_at(root, v, 5, {})
+    frames = bh.ring_frames(path, bh.travel_u(v, bl[0]["dfx_fire"], 5), v, int(v["segments"]))
+    variant = aura.tube_for(root.name, v)[aura.variant_at(5, v["lightning_interval"], 0)]
+    want = bh.beam_aura_vertices(frames, variant, v, Vector())
+    got = [c for vv in child.data.vertices for c in (child.matrix_world @ vv.co)]
+    check("雷をまとう (ビーム): 弾の子に雷、頂点は Maya 版と同じ式の所", child is not None
+          and len(got) == len(want) and max(abs(a - b) for a, b in zip(got, want)) < 1e-4)
+    root["dfx_lightning"] = False
     vis9 = bl[0].scale.length > 0
     bpy.context.scene.frame_set(10)
-    check("追尾弾: 着弾 (C) のフレームまで見え、次のフレームで消える", vis9 and bl[0].scale.length == 0)
+    check("ビーム: 着弾 (C) のフレームまで見え、次のフレームで消える", vis9 and bl[0].scale.length == 0)
     root["dfx_path_type"] = mh.PATH_LINEAR
     root["dfx_speed_mode"] = mh.SPEED_CONSTANT
     rt.control(root, "locB").location = (5, 0, 5)
@@ -486,8 +532,25 @@ def b09_homing_energy():
     # 折れ線 A(0,0,0)-B(5,0,5)-C(10,0,0): 全長 2 * sqrt(50)、2 / 8 進んだ所
     d = 2 * math.sqrt(50) * 2 / 8.0
     exp = Vector((5, 0, 5)).normalized() * d
-    check("追尾弾: 折れ線・B を動かすと付いてくる (弧長で等速)", near(bl[0].matrix_world.translation, exp, 1e-4),
+    check("ビーム: 折れ線・B を動かすと付いてくる (弧長で等速)", near(bl[0].matrix_world.translation, exp, 1e-4),
           str((tuple(bl[0].matrix_world.translation), tuple(exp))))
+    # ロケータの数を変えて「エフェクトを更新」: 5 個 (間に足す) → 2 個 (最初と最後だけ)
+    rt.control(root, "locB").location = (5, 0, 2)
+    root["dfx_path_type"] = mh.PATH_SMOOTH
+    select(root)
+    root["dfx_locator_count"] = 5
+    op(bscene.UpdateEffectsTool)
+    locs = bh.locators(root)
+    check("ビーム: ロケータの数を 5 にして更新すると、間に足す (名前は A〜E)",
+          [l.name for l in locs] == ["dfx_homing1_loc%s" % c for c in "ABCDE"]
+          and near(locs[0].location, (0, 0, 0)) and near(locs[2].location, (5, 0, 2))
+          and near(locs[4].location, (10, 0, 0)), str([tuple(l.location) for l in locs]))
+    root["dfx_locator_count"] = 2
+    select(root)
+    op(bscene.UpdateEffectsTool)
+    locs = bh.locators(root)
+    check("ビーム: 2 個にすると最初と最後が残る", len(locs) == 2 and near(locs[0].location, (0, 0, 0))
+          and near(locs[1].location, (10, 0, 0)), str([tuple(l.location) for l in locs]))
 
     op(be.EnergyBallTool, count=2, jitter=0.0, fly_ease=me.EASE_LINEAR)
     root = bpy.data.objects.get("dfx_energy1")

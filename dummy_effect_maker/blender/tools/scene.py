@@ -203,7 +203,7 @@ def links_of(root):
 
 
 def bullets_of(root):
-    """弾 (書き出しで通り道を書く物): 追尾弾・バルカン砲の弾、エネルギー弾の球。"""
+    """弾 (書き出しで通り道を書く物): ビーム・バルカン砲の弾、エネルギー弾の球。"""
     import bpy
     out = [o for o in bpy.data.objects if o.get(rt.OWNER_KEY) == root and ("dfx_fire" in o or o.get("dfx_ball"))]
     return sorted(out, key=lambda o: o.name)
