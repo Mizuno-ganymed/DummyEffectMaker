@@ -71,7 +71,7 @@ class PresetLoadTool(BaseTool):
     label = u"パラメータを読み込み"
     hidden = True
     tooltip = (u"プリセットファイル (.json) のパラメータを、選択したエフェクトに設定して作り直します (複数選択可)。\n"
-               u"同じ種類のプリセットだけ読み込めます。キーを打ってある項目は変えません。\n"
+               u"同じ種類のプリセットだけ読み込めます。プリセットにある項目のキーは、読み込む前に消します。\n"
                u"プリセットにキーがあれば、そのキーを打ちます (保存した時と同じフレームか、今のフレームからかを選ぶ)。")
 
     def run(self, ctx, **v):
@@ -102,8 +102,17 @@ class PresetLoadTool(BaseTool):
                 return None
             if timing == mu.KEY_TIMING_NOW:
                 offset = now - min(k["t"] for curve in keys.values() for k in curve["keys"])
-        # キーのあるパラメータは、値ではなくキーで決める (作り直した後に打つ)
+        # プリセットが決めるパラメータ (値・キー) は、読み込む前に今のキーを消す
+        # (残っていると、値を書いてもキーの値のままになる)
         keyed = set(name.split(".")[0] for name in keys)
+        names = set(values) | keyed
+        labels = dict((p.name, p.label) for p in spec.params)
+        for root in roots:
+            cleared = mu.clear_param_keys(root, spec.params, names)
+            if cleared:
+                ctx.log(u"  %s のキーを消しました: %s" % (root.split("|")[-1],
+                                                       u", ".join(labels[n] for n in cleared)))
+        # キーのあるパラメータは、値ではなくキーで決める (作り直した後に打つ)
         result = rebuild(cmds, mu, ctx, roots,
                          overrides=dict((k, v) for k, v in values.items() if k not in keyed))
         for root in roots:

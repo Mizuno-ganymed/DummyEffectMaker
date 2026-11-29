@@ -572,10 +572,11 @@ def t10_presets():
         LOGS[:] = []
         run_tool(_preset.PresetLoadTool)
         check("複数に読み込み", len(bullets_of(r2)) == 12 and len(bullets_of(r3)) == 12)
-        check("キーのあるアトリビュートは変えない", abs(cmds.getAttr(r3 + ".dfx_radius") - 0.05) < 1e-6
-              and cmds.listConnections(r3 + ".dfx_radius", source=True, destination=False))
-        check("キーで変えなかった項目をログに出す", any(u"弾の半径" in l and u"キー" in l for l in LOGS),
-              str([l for l in LOGS if u"※" in l]))
+        check("キーのあるアトリビュートは、読み込む前にキーを消してプリセットの値にする",
+              abs(cmds.getAttr(r3 + ".dfx_radius") - 0.3) < 1e-6
+              and not cmds.listConnections(r3 + ".dfx_radius", source=True, destination=False))
+        check("キーを消した項目をログに出す", any(u"弾の半径" in l and u"キーを消しました" in l for l in LOGS),
+              str([l for l in LOGS if u"キー" in l]))
         partial = os.path.join(tmp, "partial.json")
         with io.open(partial, "w", encoding="utf-8") as f:
             f.write(json.dumps({"format": presets.FORMAT_NAME, "version": 1, "type": "homing",
@@ -6610,8 +6611,24 @@ def t59_preset_keys():
         n_asked = len(asked)
         cmds.select(b)
         run_tool(_preset.PresetLoadTool)
-        check(u"キーの無いプリセットはフレームを聞かず、今のキーもそのまま",
-              len(asked) == n_asked and cmds.keyframe(b + ".dfx_opacity_pct", q=True, keyframeCount=True) == n_before)
+        check(u"キーの無いプリセットはフレームを聞かない。読み込む前に今のキーを消して、プリセットの値にする",
+              len(asked) == n_asked and not cmds.keyframe(b + ".dfx_opacity_pct", q=True, keyframeCount=True)
+              and not cmds.keyframe(b + ".dfx_colorR", q=True, keyframeCount=True)
+              and abs(cmds.getAttr(b + ".dfx_opacity") - mu.read_param_values(a, params)["opacity"]) < 1e-6)
+        cmds.undo()
+        check(u"キーを消した読み込みも Ctrl+Z 1 回で戻る (キーが戻る)",
+              cmds.keyframe(b + ".dfx_opacity_pct", q=True, keyframeCount=True) == n_before)
+        # 部分的なプリセット: プリセットに無い項目のキーはそのまま
+        part = os.path.join(tmp, "part.json")
+        with io.open(part, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"format": presets.FORMAT_NAME, "version": 1, "type": fl.EFFECT_TYPE,
+                                "params": {"thickness": 0.07}}))
+        dialog.answer = part
+        cmds.select(b)
+        run_tool(_preset.PresetLoadTool)
+        check(u"部分的なプリセット: 無い項目 (不透明度) のキーはそのまま",
+              cmds.keyframe(b + ".dfx_opacity_pct", q=True, keyframeCount=True) == n_before
+              and abs(cmds.getAttr(b + ".dfx_thickness") - 0.07) < 1e-9)
     finally:
         cmds.fileDialog2, cmds.internalVar, mu.ask_key_timing = orig
 

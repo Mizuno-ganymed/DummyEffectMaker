@@ -64,7 +64,7 @@ class AttributeEditor(QtWidgets.QWidget):
         self.load_button.setToolTip(
             u"プリセットファイル (.json) のパラメータを設定して作り直します (同じ種類のプリセットだけ)。\n"
             u"同じ種類のエフェクトを複数選んでいれば、全部に読み込みます (ロック中は表示中の 1 つだけ)。\n"
-            u"キーを打ってある項目は変えません。\n"
+            u"プリセットにある項目のキーは、読み込む前に消します (Ctrl+Z で戻せます)。\n"
             u"プリセットにキーがあれば、そのキーを打ちます (保存した時と同じフレームか、今のフレームからかを選ぶ)")
         self.load_button.clicked.connect(self._on_load)
         self.delete_button = QtWidgets.QPushButton(u"削除")

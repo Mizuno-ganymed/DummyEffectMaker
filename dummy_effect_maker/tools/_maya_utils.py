@@ -330,6 +330,28 @@ def read_param_keys(node, params):
     return out
 
 
+def clear_param_keys(node, params, names):
+    """names のパラメータに打ってあるキーを消す (色は R / G / B 全部)。消したパラメータの名前を返す。
+    キー以外 (エクスプレッションなど) で決まっている物・ロックした物はそのまま。"""
+    cleared = []
+    for p in params:
+        if p.name not in names or p.kind in ("str", "file"):
+            continue
+        if not cmds.attributeQuery(PARAM_PREFIX + p.name, node=node, exists=True):
+            continue
+        base = param_plug(node, p)
+        hit = False
+        for plug in ([base + c for c in "RGB"] if p.kind == "color" else [base]):
+            if cmds.getAttr(plug, lock=True):
+                continue
+            if cmds.listConnections(plug, source=True, destination=False, type="animCurve"):
+                cmds.cutKey(plug, clear=True)
+                hit = True
+        if hit:
+            cleared.append(p.name)
+    return cleared
+
+
 def write_param_keys(node, params, keys, offset=0.0):
     """read_param_keys のキーを node に打つ (そのチャンネルの今のキーは消す)。offset フレームずらす。
     打ったチャンネル名を返す。キー以外 (エクスプレッションなど) で決まっている物・ロックした物は飛ばす。"""
