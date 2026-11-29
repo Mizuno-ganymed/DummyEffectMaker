@@ -159,6 +159,7 @@ def test_tools_are_grouped_into_tabs():
         u"残像", u"スミア (引き伸ばし)", u"軌跡", u"お化けブラーを更新"]
     assert dict(tabs)[u"衝撃波"] == [u"衝撃波", u"衝撃波を更新"]
     assert dict(tabs)[u"カメラ"] == [
+        u"構図ガイド", u"構図ガイドの使い方",
         u"集中線", u"集中線を更新",
         u"スピードライン", u"スピードラインを更新", u"スピードライン (トンネル)", u"スピードライン (トンネル) を更新",
         u"画ぶれ", u"画ぶれを更新",
@@ -814,7 +815,7 @@ def test_ghost_blur_smear_points():
 
 
 def test_weather_params_are_live_rebuild_or_create():
-    assert len(wx.KINDS) == 28   # (+ スピードライン (トンネル)、電撃 2 つ、落ち葉 2 つ、足元の砂煙 2 つ)
+    assert len(wx.KINDS) == 29   # (+ スピードライン (トンネル)、電撃 2 つ、落ち葉 2 つ、足元の砂煙 2 つ、構図ガイド)
     # 天候 18 (稲妻・放電 各 2 つ・細い煙を含む) + 核爆発・爆発 (単体)・波打つ布 (同じ仕組み)
     for kind in wx.KINDS.values():
         names = set(p.name for p in kind.tool.params)
@@ -825,7 +826,7 @@ def test_weather_params_are_live_rebuild_or_create():
         assert names - stored <= set(("area_width", "area_height", "follow_camera", "height"))
         if kind.need_wind:
             assert "wind_influence" in kind.live
-        assert "seed" in names
+        assert "seed" in names or kind.effect_type == "composition_guide"   # 構図ガイドは乱数を使わない
 
 
 def test_weather_hash_is_stable_and_uniform():
@@ -1512,3 +1513,48 @@ def test_foot_dust_drifts_low_around_the_emitter():
     # 量 0 なら出ない
     v["amount"] = 0.0
     assert not any(mo.foot_dust(i, 150, v, still, mo.Wind())[2] for i in range(40))
+
+
+def test_composition_guide_lines():
+    from dummy_effect_maker import composition as cg
+    from dummy_effect_maker.tools import composition_guide as cgt
+    assert [p.name for p in cgt.KIND.stored_params()] == [p.name for p in cgt.CompositionGuideTool.params]
+    assert cgt.KIND.rebuild == () and not cgt.KIND.need_wind   # 全部すぐ反映 (アトリビュートで切り替え)
+    assert cgt.GROUPS == ("thirds", "phi", "dynamic", "spiral") and len(cg.GUIDES) == 4
+    xs = sorted(set(l[0][0] for l in cg.thirds_lines() if l[0][0] == l[1][0]))
+    assert _close(xs[0], 1 / 3.0) and _close(xs[1], 2 / 3.0)
+    xs = sorted(set(l[0][0] for l in cg.phi_lines() if l[0][0] == l[1][0]))
+    assert _close(xs[1] - xs[0], xs[0] / cg.PHI)          # 1 : 0.618 : 1
+    assert _close(xs[0] + (xs[1] - xs[0]) + xs[0], 1.0)
+    for aspect in (16 / 9.0, 2.39, 1.0, 0.8, 9 / 16.0):
+        lines = dict()
+        for g, l in cg.dynamic_lines(aspect):
+            lines.setdefault(g, []).append([(u * aspect, v) for u, v in l])   # 本当の画面の座標
+        for g in ("rising", "falling"):
+            diag, r1, r2 = lines[g]
+            dx, dy = diag[1][0] - diag[0][0], diag[1][1] - diag[0][1]
+            for r in (r1, r2):
+                ex, ey = r[1][0] - r[0][0], r[1][1] - r[0][1]
+                assert abs(dx * ex + dy * ey) < 1e-9        # 対角線と直角
+                u, v = r[1][0] / aspect, r[1][1]
+                assert min(u, v) > -1e-9 and max(u, v) < 1 + 1e-9
+                assert min(abs(u), abs(u - 1), abs(v), abs(v - 1)) < 1e-9   # 画面の端で止まる
+    assert len(cg.dynamic_lines(1.5, cg.DIAGONAL_RISING)) == 3
+    pts = cg.spiral_lines(cg.CORNERS[0], squares=False)
+    assert len(pts) == 1
+    spiral = pts[0][1]
+    assert all(-1e-9 <= u <= 1 + 1e-9 and -1e-9 <= v <= 1 + 1e-9 for u, v in spiral)
+    assert max(math.hypot(a[0] - b[0], a[1] - b[1]) for a, b in zip(spiral, spiral[1:])) < 0.08   # つながっている
+    eye = cg.spiral_eye(cg.CORNERS[0])
+    assert eye[0] > 0.6 and eye[1] < 0.4                   # 右下
+    assert _close(math.hypot(spiral[-1][0] - eye[0], spiral[-1][1] - eye[1]), 0.0, 0.02)
+    left_top = cg.spiral_lines(u"左上")[0][1]
+    assert all(_close(a[0], 1 - b[0]) and _close(a[1], 1 - b[1]) for a, b in zip(left_top, spiral))
+    base = dict(diagonals=cg.DIAGONAL_BOTH, spiral_corner=cg.CORNERS[0], spiral_squares=True)
+    assert len(cg.focus_points(dict(base, guide=cg.GUIDE_THIRDS), 1.5)) == 4
+    assert len(cg.focus_points(dict(base, guide=cg.GUIDE_DYNAMIC), 1.5)) == 4
+    for guide in cg.GUIDES:
+        assert cg.guide_lines(dict(base, guide=guide), 1.5)
+        assert cg.HELP[guide]["how"] and cg.HELP[guide]["summary"]
+    html = cg.help_html()
+    assert html.count("<svg") == 4 and all(g in html for g in cg.GUIDES)

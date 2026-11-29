@@ -743,10 +743,10 @@ def t12_settings_and_ui():
                         u"環境設定 (プリセットの保存先)..."], str(scene))
         cam_boxes = [b.title() for b in win.tool_areas[u"カメラ"].findChildren(QtWidgets.QGroupBox)]
         cam_buttons = [b.text() for b in win.tool_areas[u"カメラ"].findChildren(QtWidgets.QPushButton)]
-        check("UI: カメラ タブに集中線、スピードライン、画ぶれ",
-              cam_boxes == [u"集中線", u"スピードライン", u"画ぶれ", u"手ブレ"]
+        check("UI: カメラ タブに構図ガイド、集中線、スピードライン、画ぶれ",
+              cam_boxes == [u"構図ガイド", u"集中線", u"スピードライン", u"画ぶれ", u"手ブレ"]
               and [b for b in cam_buttons if b != u"\u25a1"] ==
-              [u"集中線", u"集中線を更新",
+              [u"構図ガイド", u"構図ガイドの使い方", u"集中線", u"集中線を更新",
                u"スピードライン", u"スピードラインを更新", u"スピードライン (トンネル)", u"スピードライン (トンネル) を更新",
                u"画ぶれ", u"画ぶれを更新",
                u"画ぶれを外す",
@@ -6049,6 +6049,105 @@ def t54_foot_dust():
     check(u"足元の砂煙: ベイクできる", mu.is_baked(root) and not exprs, str(exprs[:2]))
 
 
+@section
+def t55_composition_guide():
+    """構図ガイド: 選んだガイドの線が、カメラの画面の composition.py の位置に来る (切り替え・縦横比込み)。"""
+    from dummy_effect_maker import composition as cg
+    from dummy_effect_maker.tools import composition_guide as cgt, bake, _weather as wx
+    from dummy_effect_maker.ui import composition_help
+    cam = _weather_scene()
+    cmds.xform(cam, ws=True, t=(3, 2, 10), ro=(-5, 20, 0))
+    cmds.select(cam)
+    root = cmds.ls(run_tool(cgt.CompositionGuideTool), long=True)[0]
+    check(u"構図ガイド: カメラにつながる", wx.find_link(cmds, root, wx.CAMERA_ATTR) == cam)
+
+    def aspect():
+        return cmds.getAttr("defaultResolution.deviceAspectRatio")
+
+    def visible_lines():
+        out = []
+        for c in cmds.listRelatives(root, allDescendents=True, type="nurbsCurve", fullPath=True) or []:
+            node = cmds.listRelatives(c, parent=True, fullPath=True)[0]
+            path = node.split("|")
+            if not all(cmds.getAttr("|".join(path[:i]) + ".visibility") for i in range(2, len(path) + 1)):
+                continue
+            n = cmds.getAttr(c + ".spans") + cmds.getAttr(c + ".degree")
+            pts = []
+            for i in range(n):
+                x, y, _ = ndc(cam, cmds.pointPosition(node + ".cv[%d]" % i, world=True))
+                pts.append((round((x + 1) / 2, 3), round((y * aspect() + 1) / 2, 3)))
+            out.append(pts)
+        return sorted(out)
+
+    def expected(v):
+        return sorted([[(round(u, 3), round(w, 3)) for u, w in l] for _, l in cg.guide_lines(v, aspect())])
+
+    def same(a, b):
+        return len(a) == len(b) and all(len(x) == len(y) and all(abs(p[0] - q[0]) + abs(p[1] - q[1]) < 2e-3 for p, q in zip(x, y))
+                                        for x, y in zip(a, b))
+
+    bad, n = [], 0
+    for res in ((1920, 1080), (1000, 1000), (1080, 1350)):
+        cmds.setAttr("defaultResolution.width", res[0])
+        cmds.setAttr("defaultResolution.height", res[1])
+        cmds.setAttr("defaultResolution.deviceAspectRatio", res[0] / float(res[1]))
+        for g in range(4):
+            for d in range(3):
+                for c in range(4):
+                    for sq in (0, 1):
+                        for k, val in (("guide", g), ("diagonals", d), ("spiral_corner", c), ("spiral_squares", sq)):
+                            cmds.setAttr(root + ".dfx_" + k, val)
+                        v = dict(guide=cg.GUIDES[g], diagonals=cg.DIAGONALS[d], spiral_corner=cg.CORNERS[c],
+                                 spiral_squares=bool(sq))
+                        n += 1
+                        if not same(visible_lines(), expected(v)):
+                            bad.append((res, v))
+    check(u"構図ガイド: 4 つのガイド・対角線・渦の中心・区切り・縦横比で線の位置が合う", not bad and n == 288,
+          str(bad[:2]))
+    cmds.setAttr("defaultResolution.width", 1920)
+    cmds.setAttr("defaultResolution.height", 1080)
+    cmds.setAttr("defaultResolution.deviceAspectRatio", 1920 / 1080.0)
+    cmds.setAttr(root + ".dfx_guide", 0)
+    cmds.setAttr(root + ".dfx_distance", 5.0)
+    cmds.setAttr(root + ".dfx_line_width", 4.0)
+    cmds.setAttr(root + ".dfx_color", 1.0, 0.0, 0.0, type="float3")
+    shape = cmds.listRelatives(cmds.ls(wx.short(root) + "_thirds1", long=True)[0], shapes=True, fullPath=True)[0]
+    check(u"構図ガイド: 距離・線の太さ・色はすぐ反映、手前に描く",
+          same(visible_lines(), expected(dict(guide=cg.GUIDE_THIRDS)))
+          and cmds.getAttr(shape + ".lineWidth") == 4.0 and cmds.getAttr(shape + ".alwaysDrawOnTop")
+          and near(cmds.getAttr(shape + ".overrideColorRGB")[0], (1.0, 0.0, 0.0)))
+    cmds.setAttr(root + ".dfx_spiral_corner", 0)   # 右下 (上の繰り返しの最後は左上)
+    cmds.setKeyframe(root + ".dfx_guide", time=1, value=0)
+    cmds.setKeyframe(root + ".dfx_guide", time=10, value=3)
+    pos(cam, 10)
+    check(u"構図ガイド: ガイドにキーを打って切り替えられる",
+          same(visible_lines(), expected(dict(guide=cg.GUIDE_SPIRAL, spiral_corner=cg.CORNERS[0],
+                                              spiral_squares=True, diagonals=cg.DIAGONAL_BOTH))),
+          str((cmds.getAttr(root + ".dfx_guide"), len(visible_lines()), cmds.currentTime(query=True))))
+    cmds.cutKey(root + ".dfx_guide", clear=True)
+    # 使い方のウインドウ (選んだガイドのページから開く)
+    cmds.setAttr(root + ".dfx_guide", 2)
+    cmds.select(root)
+    win = run_tool(cgt.CompositionGuideHelpTool)
+    check(u"構図ガイド: 使い方のウインドウが選んだガイドの所で開く",
+          win.isVisible() and win.list.currentRow() == 2 and cg.GUIDE_DYNAMIC in win.text.toPlainText()
+          and cg.HELP[cg.GUIDE_DYNAMIC]["summary"][:10] in win.text.toPlainText())
+    win.list.setCurrentRow(3)
+    check(u"構図ガイド: 左で選ぶと説明が変わる", cg.GUIDE_SPIRAL in win.text.toPlainText())
+    again = run_tool(cgt.CompositionGuideHelpTool)
+    check(u"構図ガイド: もう一度押すと同じウインドウを前に出す",
+          again is win and win.list.currentRow() == 2 and len(composition_help._OPEN) == 1)
+    win.close()
+    # ベイク・書き出しの「すべて」には入れない (見るだけの物)
+    cmds.select(clear=True)
+    try:
+        run_tool(bake.BakeTool, target=bake.TARGET_ALL)
+        baked = mu.is_baked(root)
+    except ToolError:
+        baked = False
+    check(u"構図ガイド: ベイクの「すべて」に入らない", not baked)
+
+
 SECTIONS = (t01_registry, t02_create_everything, t03_undo_redo, t04_options, t05_errors,
            t06_save_and_cleanup, t07_long_travel_visibility, t08_adjust,
            t09_stretch_and_migration, t10_presets, t11_bake, t12_settings_and_ui,
@@ -6065,7 +6164,7 @@ SECTIONS = (t01_registry, t02_create_everything, t03_undo_redo, t04_options, t05
            t39_weather_custom_texture, t40_explosion, t41_export_shot,
            t42_motion_matches_maya, t43_nuke, t44_lightning, t45_attribute_editor, t46_explosion_single,
            t47_discharge, t48_wisp, t49_cloth, t50_tunnel_lines, t51_electric, t52_presets_all_types, t53_leaves,
-           t54_foot_dust)
+           t54_foot_dust, t55_composition_guide)
 for fn in SECTIONS:
     if not ONLY or any(fn.__name__.startswith(o) for o in ONLY):
         fn()

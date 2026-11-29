@@ -55,7 +55,9 @@ class BakeTool(BaseTool):
         from . import _maya_utils as mu
 
         if v["target"] == TARGET_ALL:
-            roots = mu.all_effect_roots()
+            from .. import catalog
+            roots = [r for r in mu.all_effect_roots()   # 構図ガイドは見るだけなので入れない
+                     if cmds.getAttr(r + "." + mu.EFFECT_TYPE_ATTR) not in catalog.VIEW_ONLY_TYPES]
             if not roots:
                 raise ToolError(u"シーンにベイクできるエフェクトがありません")
         else:

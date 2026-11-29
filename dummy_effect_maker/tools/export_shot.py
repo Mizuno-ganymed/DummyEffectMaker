@@ -41,7 +41,12 @@ class ExportShotTool(BaseTool):
         from maya import cmds
         from . import _maya_utils as mu
 
-        roots = mu.all_effect_roots() if v["target"] == TARGET_ALL else mu.selected_effect_roots()
+        if v["target"] == TARGET_ALL:
+            from .. import catalog
+            roots = [r for r in mu.all_effect_roots()
+                     if cmds.getAttr(r + "." + mu.EFFECT_TYPE_ATTR) not in catalog.VIEW_ONLY_TYPES]
+        else:
+            roots = mu.selected_effect_roots()
         if not roots:
             raise ToolError(u"書き出すダミーエフェクトがありません")
         if v["range_mode"] == RANGE_TIMELINE:

@@ -91,7 +91,11 @@ class ExportShotTool(BaseTool):
     def run(self, ctx, **v):
         import bpy
         scene = bpy.context.scene
-        roots = rt.effect_roots() if v["target"] == TARGET_ALL else rt.selected_roots(bpy.context)
+        if v["target"] == TARGET_ALL:
+            from ... import catalog
+            roots = [r for r in rt.effect_roots() if r.get(rt.TYPE_KEY) not in catalog.VIEW_ONLY_TYPES]
+        else:
+            roots = rt.selected_roots(bpy.context)
         if not roots:
             raise ToolError(u"書き出すダミーエフェクトがありません")
         if v["range_mode"] == RANGE_SCENE:

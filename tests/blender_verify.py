@@ -1513,6 +1513,79 @@ def b22_foot_dust():
 
 
 @section
+def b23_composition_guide():
+    """構図ガイド: 選んだガイドの線が、カメラの画面の composition.py の位置に来る (縦横比・向きの切り替え込み)。"""
+    from bpy_extras.object_utils import world_to_camera_view
+    from dummy_effect_maker import composition as cg
+    from dummy_effect_maker.blender.tools import composition_guide as bcg, focus_lines as bfl
+    new_scene()
+    cam = scene_camera(loc=(3, -12, 2), rot=(math.radians(80), 0, math.radians(15)))
+    cam.data.lens = 35.0
+    select(cam)
+    op(bcg.CompositionGuideTool)
+    root = bpy.data.objects["dfx_compGuide1"]
+    lines = bfl.part(root, bcg.LINES_PART)
+    scene = bpy.context.scene
+    check(u"構図ガイド: レンダリングに写らず、手前に描く", lines.hide_render and lines.show_in_front
+          and root[rt.TYPE_KEY] == "composition_guide")
+
+    def segments_on_screen():
+        bpy.context.view_layer.update()
+        rt.update_root(root)
+        mw = lines.matrix_world
+        vs = [mw @ v.co for v in lines.data.vertices]
+        out = []
+        for k in range(0, len(vs), 4):
+            a = world_to_camera_view(scene, cam, (vs[k] + vs[k + 1]) / 2)
+            b = world_to_camera_view(scene, cam, (vs[k + 2] + vs[k + 3]) / 2)
+            out.append(((round(a.x, 3), round(a.y, 3)), (round(b.x, 3), round(b.y, 3))))
+        return sorted(out)
+
+    def expected(v, aspect):
+        out = []
+        for _, line in cg.guide_lines(v, aspect):
+            for p, q in zip(line, line[1:]):
+                if abs(p[0] - q[0]) + abs(p[1] - q[1]) > 1e-12:
+                    out.append(((round(p[0], 3), round(p[1], 3)), (round(q[0], 3), round(q[1], 3))))
+        return sorted(out)
+
+    bad, n = [], 0
+    for res in ((1920, 1080), (1000, 1000), (1080, 1350)):
+        scene.render.resolution_x, scene.render.resolution_y = res
+        for guide in cg.GUIDES:
+            for diag in cg.DIAGONALS:
+                for corner in cg.CORNERS:
+                    for squares in (True, False):
+                        v = dict(guide=guide, diagonals=diag, spiral_corner=corner, spiral_squares=squares)
+                        for k, x in v.items():
+                            root["dfx_" + k] = x
+                        got, exp = segments_on_screen(), expected(v, res[0] / float(res[1]))
+                        n += 1
+                        if len(got) != len(exp) or any(not near(a[0] + a[1], b[0] + b[1], 2e-3)
+                                                       for a, b in zip(got, exp)):
+                            bad.append((res, v, len(got), len(exp)))
+    check(u"構図ガイド: 4 つのガイド・対角線・渦の中心・区切り・縦横比で線の位置が合う", not bad and n == 288,
+          str(bad[:2]))
+    root["dfx_line_width"] = 4.0
+    root["dfx_guide"] = cg.GUIDE_THIRDS
+    rt.update_root(root)
+    v0, v1 = lines.data.vertices[0].co, lines.data.vertices[1].co
+    check(u"構図ガイド: 線の太さ (ピクセル)", abs((v0 - v1).length - 2 * 4.0 / scene.render.resolution_x) < 1e-6,
+          str((v0 - v1).length))
+    root["dfx_color"] = [1.0, 0.0, 0.0]
+    rt.update_root(root)
+    check(u"構図ガイド: 色", near(lines.data.materials[0].diffuse_color[:3], (1.0, 0.0, 0.0)))
+    select(root)
+    op(bscene.UpdateEffectsTool)
+    lines = bfl.part(root, bcg.LINES_PART)
+    check(u"構図ガイド: 更新しても作り直せる", lines is not None and len(lines.data.polygons) == 4)
+    path = bcg.write_help(16.0 / 9.0, TMP)
+    text = open(path, encoding="utf-8").read()
+    check(u"構図ガイド: 使い方のページ (4 つのガイドの図と説明)",
+          all(g in text for g in cg.GUIDES) and text.count("<svg") == 4, path)
+
+
+@section
 def b05_delete_all():
     op(bscene.DeleteAllTool)
     check("全削除: ツールで作った物が全部消える (カメラは残る)",
@@ -1525,7 +1598,8 @@ for fn in (b01_register, b02_vulcan, b03_shockwave, b04_export, b05_delete_all, 
            b07_rain_snow, b08_dust_sparks, b09_homing_energy, b10_explosion,
            b11_shakes, b12_export_more, b13_nuke, b14_lightning,
            b15_explosion_single, b16_discharge, b17_wisp,
-           b18_cloth, b19_tunnel_lines, b20_electric, b21_leaves, b22_foot_dust):
+           b18_cloth, b19_tunnel_lines, b20_electric, b21_leaves, b22_foot_dust,
+           b23_composition_guide):
     fn()
 fails = [r for r in RESULTS if not r[1]]
 print("\nSUMMARY: %d passed, %d failed" % (len(RESULTS) - len(fails), len(fails)))
