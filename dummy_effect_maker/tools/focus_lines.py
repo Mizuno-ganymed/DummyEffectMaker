@@ -396,7 +396,7 @@ class FocusLinesTool(BaseTool):
         Param("length", u"線の長さ", 1.0, minimum=0.0, maximum=1.0, step=0.05,
               tooltip=u"画面の端から円へ向かって伸びる長さ。1 で円の縁に届く\n"
                       u"(方向ごとの「画面の端〜円の縁」の距離に対する割合)"),
-        Param("thickness", u"線の太さ", 0.03, minimum=0.0, maximum=1.0, step=0.005,
+        Param("thickness", u"線の太さ", 0.015, minimum=0.0, maximum=1.0, step=0.005,
               tooltip=u"画面の端での線の太さ。画面の横幅の半分を 1 とする。先端に向かって細くなる"),
         Param("tip_shape", u"先端の形", TIP_SHARP, kind="choice",
               choices=[TIP_SHARP, TIP_ROUND],
@@ -411,17 +411,17 @@ class FocusLinesTool(BaseTool):
         Param("distance", u"カメラからの距離", 1.0, minimum=0.001, step=0.5,
               tooltip=u"線を置く位置。物体より手前になるよう小さめに\n"
                       u"(ただしカメラのニアクリップより大きく)"),
-        Param("count", u"本数", 80, minimum=3, maximum=MAX_LINES),
-        Param("length_random", u"長さのばらつき", 0.5, minimum=0.0, maximum=1.0, step=0.1,
+        Param("count", u"本数", 38, minimum=3, maximum=MAX_LINES),
+        Param("length_random", u"長さのばらつき", 1.0, minimum=0.0, maximum=1.0, step=0.1,
               tooltip=u"0 で全部同じ長さ。1 で 0 〜「線の長さ」までばらつく"),
-        Param("thickness_random", u"太さのばらつき", 0.5, minimum=0.0, maximum=1.0, step=0.1),
-        Param("density_noise", u"密度のむら", 0.5, minimum=0.0, maximum=1.0, step=0.1,
+        Param("thickness_random", u"太さのばらつき", 0.95, minimum=0.0, maximum=1.0, step=0.1),
+        Param("density_noise", u"密度のむら", 0.92, minimum=0.0, maximum=1.0, step=0.1,
               tooltip=u"ノイズで、線が密な所とまばらな所を作る (まばらな所は線が間引かれる)。\n"
                       u"0 で全周に均等。100 でまばらな所はほとんど線が無くなる。本数は変わらない"),
-        Param("density_clumps", u"むらの数", 8, minimum=2, maximum=32,
+        Param("density_clumps", u"むらの数", 30, minimum=2, maximum=32,
               tooltip=u"一周の中の、密な所とまばらな所の数の目安。大きいほど細かいむら。\n"
                       u"むらの形は乱数シードで変わる"),
-        Param("density_period", u"むらが動く間隔 (フレーム)", 24, minimum=0, maximum=1000,
+        Param("density_period", u"むらが動く間隔 (フレーム)", 12, minimum=0, maximum=1000,
               tooltip=u"伸びて移動の時: 密な所・まばらな所が、このフレーム数ごとに別の場所へなめらかに移る。\n"
                       u"小さいほど速く動く。0 で動かない (静止・ちらつきの時は、むらの場所は動かない)"),
         Param("density_show", u"むらを表示", False,
@@ -436,9 +436,9 @@ class FocusLinesTool(BaseTool):
                       u"ちらつき: 「ちらつき間隔」ごとに各線の長さが変わる\n"
                       u"伸びて移動: 画面の端から伸び、伸びきったら別の場所 (直前から 30° 以上離れた所) に移ってまた伸びる\n"
                       u"(動きは作成・更新した時点のタイムスライダーの範囲にキーを打つ)"),
-        Param("grow_frames", u"伸びるフレーム数", 6, minimum=2, maximum=200,
+        Param("grow_frames", u"伸びるフレーム数", 3, minimum=2, maximum=200,
               tooltip=u"伸びて移動の時: 1 本が伸びきるまでのフレーム数"),
-        Param("flicker_interval", u"ちらつき間隔 (フレーム)", 2, minimum=1, maximum=100,
+        Param("flicker_interval", u"ちらつき間隔 (フレーム)", 1, minimum=1, maximum=100,
               tooltip=u"ちらつきの時: 何フレームごとに長さが変わるか"),
     ]
 

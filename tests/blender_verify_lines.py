@@ -327,8 +327,8 @@ def l02_focus_create():
     bad = focus_mismatch(lines, v, (0.1, -0.1), (0.3, 0.3), [l[0] for l in layout], [l[2] for l in layout],
                          [l[3] for l in layout])
     check("更新後も Maya 版と同じ形", not bad, str(bad[:2]))
-    check("密度のむら: 既定は 50 (むらの数 8)", abs(root["dfx_density_noise"] - 50.0) < 1e-9
-          and root["dfx_density_clumps"] == 8 and abs(v["density_noise"] - 0.5) < 1e-9)
+    check("密度のむら: 既定は 92 (むらの数 30)", abs(root["dfx_density_noise"] - 92.0) < 1e-9
+          and root["dfx_density_clumps"] == 30 and abs(v["density_noise"] - 0.92) < 1e-9)
 
     # 前の版の集中線 (むらのプロパティが無い): 更新すると 0 で足し、並びは前のまま
     del root["dfx_density_noise"]

@@ -48,10 +48,16 @@ LOGS = []
 
 
 
+# 集中線のテストは、この値を既定として作る (期待値の計算がこの値を前提にしている)。
+# ツールの本当の既定値 (FocusLinesTool.params) は単体テストで確かめる
+FL_TEST_DEFAULTS = dict(count=80, thickness=0.03, length_random=0.5, thickness_random=0.5,
+                        density_noise=0.5, density_clumps=8, density_period=24, grow_frames=6,
+                        flicker_interval=2)
+
+
 def _fl_density():
-    """集中線の密度のむら (既定値)。テストの期待値の並びも、ツールと同じむらで作る。"""
-    from dummy_effect_maker.tools import focus_lines as _fl
-    d = dict((p.name, p.default) for p in _fl.FocusLinesTool.params)
+    """集中線の密度のむら (テストの既定)。テストの期待値の並びも、ツールと同じむらで作る。"""
+    d = FL_TEST_DEFAULTS
     return (d["density_noise"], d["density_clumps"], d["density_period"])
 
 
@@ -109,6 +115,8 @@ CTX = ToolContext(HOST, log=lambda m: LOGS.append(m))
 
 def run_tool(tool_cls, **values):
     tool = tool_cls()
+    if tool_cls.__name__ == "FocusLinesTool":   # 集中線は、テスト用の既定値の上に指定した値
+        values = dict(FL_TEST_DEFAULTS, **values)
     tool.set_values(values)
     result = execute(tool, CTX)
     if isinstance(result, str) and result.startswith("|"):
@@ -1900,7 +1908,7 @@ def t20_focus_tail_and_round_tip():
     # 密度のむら: 変えて更新すると、線が密な所とまばらな所に分かれる (本数は同じ)
     setp(root + ".dfx_density_noise", 1.0)
     run_tool(fl.FocusLinesUpdateTool)
-    want = fl.line_layout(40, aspect, 1, 0.5, 0.5, 1.0, 8)
+    want = fl.line_layout(40, aspect, 1, 0.5, 0.5, 1.0, cmds.getAttr(root + ".dfx_density_clumps"))
     got = [cmds.getAttr(l + ".dfx_angle") for l in lines_of(root)]
     check("密度のむら 100: 線の角度が motion と同じ (本数 40 のまま)", len(got) == 40
           and all(abs(g - math.degrees(w[0])) < 1e-6 for g, w in zip(got, want)), str(got[:3]))
@@ -2244,6 +2252,7 @@ def t22_camera_presets():
                   and mod.EFFECT_TYPE in dialog.calls[-1]["startingDirectory"])
             cmds.select("persp")
             r2 = run_tool(create)
+            count_before = cmds.getAttr(r2 + ".dfx_count")
             ctrl = cmds.ls(r2 + keep, long=True)[0]
             cmds.setAttr(ctrl + ".tx", 0.25)
             cmds.setKeyframe(ctrl, attribute="ty", time=1, value=0.1)
@@ -2259,7 +2268,7 @@ def t22_camera_presets():
                   and cmds.keyframe(ctrl[0] + ".ty", query=True, keyframeCount=True) == 1)
             cmds.undo()
             check(noun + ": 読み込みは Ctrl+Z 1 回で戻る",
-                  cmds.getAttr(r2 + ".dfx_count") == create.default_values()["count"])
+                  cmds.getAttr(r2 + ".dfx_count") == count_before)
             dialog.answer = None
             cmds.select(r2)
             check(noun + ": キャンセルなら何もしない", run_tool(load) is None)

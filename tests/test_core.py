@@ -317,6 +317,37 @@ def _sector_counts(angles, sectors=24):
     return counts
 
 
+def test_focus_lines_defaults():
+    """集中線の既定値 (ユーザーのプリセット FocusLine_Def.json と同じ)。"""
+    d = dict((p.name, p.default) for p in focus_lines.FocusLinesTool.params)
+    assert d == {"focus_radius": 0.3, "length": 1.0, "thickness": 0.015, "tip_shape": focus_lines.TIP_SHARP,
+                 "tip_width": 0.5, "overscan": 0.5, "color": (1.0, 1.0, 1.0), "opacity": 1.0, "distance": 1.0,
+                 "count": 38, "length_random": 1.0, "thickness_random": 0.95, "density_noise": 0.92,
+                 "density_clumps": 30, "density_period": 12, "density_show": False, "seed": 1,
+                 "motion": focus_lines.MOTION_GROW, "grow_frames": 3, "flicker_interval": 1}
+
+
+def test_tunnel_lines_defaults():
+    """スピードライン (トンネル) の既定値 (ユーザーのプリセット Tunnel _Line_def.json と同じ)。"""
+    from dummy_effect_maker.tools import tunnel_lines
+    d = dict((p.name, p.default) for p in tunnel_lines.TunnelLinesTool.params)
+    want = {"color": (1.0, 1.0, 1.0), "count": 79, "direction": u"奥へ", "fade_end": 25.0, "fade_start": 25.0,
+            "ghost_count": 6, "ghost_fade": 0.2, "ghost_shrink": 0.17, "ghost_step": 4.45, "length": 2.5,
+            "length_random": 0.54, "near": 0.5, "near_fade": 3.0, "opacity": 1.0, "radius": 2.8,
+            "radius_random": 0.26, "roll": 0.0, "roll_speed": 0.0, "seed": 1, "shape": u"線", "size": 0.5,
+            "size_random": 0.4, "speed": 1.82, "speed_random": 0.19, "spin": 51.0, "spin_random": 0.6,
+            "thickness_random": 0.5, "trail": u"なし", "width_end": 0.0, "width_mid": 0.0595, "width_start": 0.0}
+    assert d == want, dict((k, (d.get(k), v)) for k, v in want.items() if d.get(k) != v)
+
+
+def test_hand_shake_defaults():
+    """手ブレの既定値 (ユーザーのプリセット 手振れ_def.json と同じ)。"""
+    from dummy_effect_maker.tools import hand_shake
+    d = dict((p.name, p.default) for p in hand_shake.HandShakeTool.params)
+    assert d == {"detail": 0.5, "period": 24.0, "roll": 0.5, "rotation": True, "rotation_distance": 5.0,
+                 "seed": 1, "strength_x": 1.0, "strength_y": 1.0, "strength_z": 0.0, "weight": 1.0}
+
+
 def test_focus_lines_density_noise_thins_out_lines():
     aspect = 16.0 / 9.0
     # むら 0 は今までと同じ並び (前の版の集中線を更新しても変わらない)

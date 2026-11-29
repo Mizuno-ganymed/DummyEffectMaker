@@ -47,9 +47,9 @@ class HandShakeTool(BaseTool):
         Param("rotation", u"カメラの回転のブレ", True,
               tooltip=u"ON: 向きと傾きも揺れる (注視点のあるカメラは注視点を、それ以外は回転 X / Y / Z を揺らす)\n"
                       u"OFF: 位置だけ揺れる (注視点のあるカメラは注視点もカメラと同じだけ動かす)"),
-        Param("strength_x", u"X (横) の強さ", 0.05, minimum=0.0, step=0.01, decimals=4,
+        Param("strength_x", u"X (横) の強さ", 1.0, minimum=0.0, step=0.01, decimals=4,
               tooltip=u"画面の横方向の揺れの大きさ (シーンの単位)。キーを打てる"),
-        Param("strength_y", u"Y (縦) の強さ", 0.05, minimum=0.0, step=0.01, decimals=4,
+        Param("strength_y", u"Y (縦) の強さ", 1.0, minimum=0.0, step=0.01, decimals=4,
               tooltip=u"画面の縦方向の揺れの大きさ (シーンの単位)。キーを打てる"),
         Param("strength_z", u"Z (奥行き) の強さ", 0.0, minimum=0.0, step=0.01, decimals=4,
               tooltip=u"奥行き方向 (カメラの前後・オブジェクトの Z 軸) の揺れの大きさ (シーンの単位)。\n"
