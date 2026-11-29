@@ -71,7 +71,8 @@ class PresetLoadTool(BaseTool):
     label = u"パラメータを読み込み"
     hidden = True
     tooltip = (u"プリセットファイル (.json) のパラメータを、選択したエフェクトに設定して作り直します (複数選択可)。\n"
-               u"同じ種類のプリセットだけ読み込めます。プリセットにある項目のキーは、読み込む前に消します。\n"
+               u"同じ種類のプリセットだけ読み込めます。読み込み先にキーがあれば、読み込む前に全部の項目のキーを\n"
+               u"消すか確認します。\n"
                u"プリセットにキーがあれば、そのキーを打ちます (保存した時と同じフレームか、今のフレームからかを選ぶ)。")
 
     def run(self, ctx, **v):
@@ -102,16 +103,26 @@ class PresetLoadTool(BaseTool):
                 return None
             if timing == mu.KEY_TIMING_NOW:
                 offset = now - min(k["t"] for curve in keys.values() for k in curve["keys"])
-        # プリセットが決めるパラメータ (値・キー) は、読み込む前に今のキーを消す
+        # 読み込み先にキーがあれば、読み込む前に全部の項目のキーを消すか聞く
         # (残っていると、値を書いてもキーの値のままになる)
         keyed = set(name.split(".")[0] for name in keys)
-        names = set(values) | keyed
         labels = dict((p.name, p.label) for p in spec.params)
-        for root in roots:
-            cleared = mu.clear_param_keys(root, spec.params, names)
-            if cleared:
-                ctx.log(u"  %s のキーを消しました: %s" % (root.split("|")[-1],
-                                                       u", ".join(labels[n] for n in cleared)))
+        had = [(root, mu.keyed_params(root, spec.params)) for root in roots]
+        had = [(root, names) for root, names in had if names]
+        if had:
+            clear = mu.ask_clear_keys([u"  %s: %s" % (root.split("|")[-1], u", ".join(labels[n] for n in names))
+                                       for root, names in had])
+            if clear is None:
+                ctx.log(u"  キャンセルしました")
+                return None
+            if clear:
+                all_names = set(p.name for p in spec.params)
+                for root, _ in had:
+                    cleared = mu.clear_param_keys(root, spec.params, all_names)
+                    ctx.log(u"  %s のキーを消しました: %s" % (root.split("|")[-1],
+                                                           u", ".join(labels[n] for n in cleared)))
+            else:
+                ctx.log(u"  キーを残しました (キーのある項目は、プリセットの値にはなりません)")
         # キーのあるパラメータは、値ではなくキーで決める (作り直した後に打つ)
         result = rebuild(cmds, mu, ctx, roots,
                          overrides=dict((k, v) for k, v in values.items() if k not in keyed))

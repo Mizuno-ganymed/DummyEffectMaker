@@ -58,6 +58,19 @@ def _fl_density():
 FL_DENSITY = _fl_density()[:2]   # line_layout (静止・ちらつき) はむらの場所が動かない
 FL_DENSITY_KW = dict(zip(("density_noise", "density_clumps", "density_period"), _fl_density()))
 
+# プリセットの読み込みで「キーを消すか」の確認 (画面の無い mayapy では出せない): 決めた答えを返し、記録する
+CLEAR_KEYS = [True]
+CLEAR_ASKED = []
+
+
+def _ask_clear_keys(lines):
+    CLEAR_ASKED.append(lines)
+    return CLEAR_KEYS[0]
+
+
+mu.ask_clear_keys = _ask_clear_keys
+
+
 def pplug(plug):
     """パラメータのプラグ → 値を書く・キーを打つプラグ (割合は 0〜100 の dfx_<名前>_pct)。"""
     node, attr = plug.rsplit(".", 1)
@@ -6604,21 +6617,27 @@ def t59_preset_keys():
         run_tool(_preset.PresetLoadTool)
         check(u"キーの読み込み: フレームの選択でキャンセルすると何も変えない",
               cmds.keyframe(b + ".dfx_opacity_pct", q=True, keyframeCount=True) == n_before)
-        # キーの無いプリセット (版 1 の形) は、今までどおりフレームを聞かない
+        # キーの無いプリセット (版 1 の形) は、今までどおりフレームを聞かない。
+        # 読み込み先にキーがあるので「キーを消すか」を聞き、消すと全部の項目のキーを消してプリセットの値にする
         old = os.path.join(tmp, "old.json")
         presets.save_preset(old, fl.EFFECT_TYPE, params, mu.read_param_values(a, params))
         dialog.answer = old
         n_asked = len(asked)
+        CLEAR_ASKED[:] = []
+        CLEAR_KEYS[0] = True
         cmds.select(b)
         run_tool(_preset.PresetLoadTool)
-        check(u"キーの無いプリセットはフレームを聞かない。読み込む前に今のキーを消して、プリセットの値にする",
-              len(asked) == n_asked and not cmds.keyframe(b + ".dfx_opacity_pct", q=True, keyframeCount=True)
+        check(u"キーの無いプリセットはフレームを聞かない。キーを消すかを聞き、消すと全部のキーを消してプリセットの値にする",
+              len(asked) == n_asked and len(CLEAR_ASKED) == 1 and u"不透明度" in u"".join(CLEAR_ASKED[0])
+              and not cmds.keyframe(b + ".dfx_opacity_pct", q=True, keyframeCount=True)
               and not cmds.keyframe(b + ".dfx_colorR", q=True, keyframeCount=True)
-              and abs(cmds.getAttr(b + ".dfx_opacity") - mu.read_param_values(a, params)["opacity"]) < 1e-6)
+              and not cmds.keyframe(b + ".dfx_length_pct", q=True, keyframeCount=True)
+              and abs(cmds.getAttr(b + ".dfx_opacity") - mu.read_param_values(a, params)["opacity"]) < 1e-6,
+              str(CLEAR_ASKED))
         cmds.undo()
         check(u"キーを消した読み込みも Ctrl+Z 1 回で戻る (キーが戻る)",
               cmds.keyframe(b + ".dfx_opacity_pct", q=True, keyframeCount=True) == n_before)
-        # 部分的なプリセット: プリセットに無い項目のキーはそのまま
+        # 部分的なプリセットでも、消すと全部の項目のキーを消す
         part = os.path.join(tmp, "part.json")
         with io.open(part, "w", encoding="utf-8") as f:
             f.write(json.dumps({"format": presets.FORMAT_NAME, "version": 1, "type": fl.EFFECT_TYPE,
@@ -6626,9 +6645,29 @@ def t59_preset_keys():
         dialog.answer = part
         cmds.select(b)
         run_tool(_preset.PresetLoadTool)
-        check(u"部分的なプリセット: 無い項目 (不透明度) のキーはそのまま",
-              cmds.keyframe(b + ".dfx_opacity_pct", q=True, keyframeCount=True) == n_before
+        check(u"部分的なプリセット: 消すと、プリセットに無い項目 (不透明度) のキーも消える",
+              not cmds.keyframe(b + ".dfx_opacity_pct", q=True, keyframeCount=True)
               and abs(cmds.getAttr(b + ".dfx_thickness") - 0.07) < 1e-9)
+        cmds.undo()
+        # 「キーを残して読み込む」: キーはそのまま (キーのある項目はキーの値のまま)
+        CLEAR_KEYS[0] = False
+        dialog.answer = old
+        cmds.select(b)
+        run_tool(_preset.PresetLoadTool)
+        check(u"キーを残して読み込むと、キーはそのまま",
+              cmds.keyframe(b + ".dfx_opacity_pct", q=True, keyframeCount=True) == n_before
+              and cmds.keyframe(b + ".dfx_colorR", q=True, keyframeCount=True))
+        cmds.undo()
+        # キャンセル: 何も変えない
+        CLEAR_KEYS[0] = None
+        dialog.answer = part
+        thick = cmds.getAttr(b + ".dfx_thickness")
+        cmds.select(b)
+        run_tool(_preset.PresetLoadTool)
+        check(u"キーを消すかの確認でキャンセルすると、何も変えない",
+              cmds.keyframe(b + ".dfx_opacity_pct", q=True, keyframeCount=True) == n_before
+              and cmds.getAttr(b + ".dfx_thickness") == thick != 0.07, str(cmds.getAttr(b + ".dfx_thickness")))
+        CLEAR_KEYS[0] = True
     finally:
         cmds.fileDialog2, cmds.internalVar, mu.ask_key_timing = orig
 

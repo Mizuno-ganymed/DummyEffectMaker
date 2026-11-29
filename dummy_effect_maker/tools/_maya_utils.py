@@ -330,6 +330,41 @@ def read_param_keys(node, params):
     return out
 
 
+CLEAR_KEYS_YES = u"キーを消して読み込む"
+CLEAR_KEYS_NO = u"キーを残して読み込む"
+
+
+def ask_clear_keys(lines):
+    """プリセットを読み込む前: 読み込み先のキーを消すか。True / False、キャンセルなら None。
+    lines: キーのあるエフェクトと項目 (確認に出す)。"""
+    cancel = u"キャンセル"
+    answer = cmds.confirmDialog(
+        title=u"キーを消しますか",
+        message=(u"読み込み先にキーがあります。読み込む前に、このエフェクトの全部の項目のキーを消しますか？\n"
+                 u"(消さないと、キーのある項目はキーの値のままで、プリセットの値になりません。Ctrl+Z で戻せます)\n\n"
+                 + u"\n".join(lines)),
+        button=[CLEAR_KEYS_YES, CLEAR_KEYS_NO, cancel], defaultButton=CLEAR_KEYS_YES,
+        cancelButton=cancel, dismissString=cancel)
+    if answer == CLEAR_KEYS_YES:
+        return True
+    if answer == CLEAR_KEYS_NO:
+        return False
+    return None
+
+
+def keyed_params(node, params):
+    """キーを打ってあるパラメータの名前 (色は R / G / B のどれか)。"""
+    out = []
+    for p in params:
+        if p.kind in ("str", "file") or not cmds.attributeQuery(PARAM_PREFIX + p.name, node=node, exists=True):
+            continue
+        base = param_plug(node, p)
+        plugs = [base + c for c in "RGB"] if p.kind == "color" else [base]
+        if any(cmds.listConnections(plug, source=True, destination=False, type="animCurve") for plug in plugs):
+            out.append(p.name)
+    return out
+
+
 def clear_param_keys(node, params, names):
     """names のパラメータに打ってあるキーを消す (色は R / G / B 全部)。消したパラメータの名前を返す。
     キー以外 (エクスプレッションなど) で決まっている物・ロックした物はそのまま。"""
