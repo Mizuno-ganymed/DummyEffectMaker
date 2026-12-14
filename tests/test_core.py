@@ -503,6 +503,10 @@ def test_manual():
     assert path and os.path.basename(path) == "manual.html" and manual.available()
     html = io.open(path, encoding="utf-8").read()
     ids = set(re.findall(r'id="([^"]+)"', html))
+    # 説明書に書いてある版は、ツールの版と同じ (版を上げたら docs/manual.html の 2 か所も直す)
+    import dummy_effect_maker
+    ver = dummy_effect_maker.__version__
+    assert u"版 %s<" % ver in html and u"Dummy Effect Maker %s " % ver in html
     # 表のアンカーは全部、説明書の中にある
     assert set(manual.TAB_ANCHORS.values()) <= ids
     assert set(manual.LABEL_ANCHORS.values()) <= ids

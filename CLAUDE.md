@@ -61,7 +61,8 @@
 ## 配布
 
 - `python scripts/build_dist.py` で `dist/` に Maya 用 (install.mel をドラッグで入れる) と Blender 用 (アドオン) の zip。
-  版は `dummy_effect_maker/__init__.py` の `__version__`。インストーラ・説明書は `scripts/dist/`
+  版は `dummy_effect_maker/__init__.py` の `__version__` (上げる時は docs/manual.html の 2 か所と
+  scripts/blender_addon.py の `bl_info` も同じ番号に。説明書の版は単体テストが確かめる)。インストーラ・説明書は `scripts/dist/`
 - 図付きの説明書 `docs/manual.html` も両方の zip に入る (1 ファイルで完結。外部の読み込みなし)。zip の一番上 (入れる前に読む用) と、
   `dummy_effect_maker/manual.html` (ツールの「説明書」ボタンが開く) の 2 か所。元は docs/ の 1 つだけ (リポジトリではそれを開く)。
   ツール・パラメータを変えたら README と一緒にこちらも直す
