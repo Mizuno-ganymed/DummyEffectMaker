@@ -455,7 +455,10 @@ def test_focus_lines_defaults():
                  "tip_width": 0.5, "overscan": 0.5, "color": (1.0, 1.0, 1.0), "opacity": 1.0, "distance": 1.0,
                  "count": 38, "length_random": 1.0, "thickness_random": 0.95, "density_noise": 0.92,
                  "density_clumps": 30, "density_period": 12, "density_show": False, "seed": 1,
-                 "motion": focus_lines.MOTION_GROW, "grow_frames": 3, "flicker_interval": 1}
+                 "motion": focus_lines.MOTION_GROW, "grow_frames": 3, "flicker_interval": 1,
+                 # 質感 (クレヨン) は後から足したもの。既定は「なし」(前と同じ見た目)
+                 "texture": u"なし", "grain_size": 0.2, "grain_amount": 0.5, "grain_interval": 0,
+                 "grain_motion": u"画面に固定", "grain_angle": 0.0, "grain_speed": 0.1}
 
 
 def test_build_dist_zips():
@@ -469,7 +472,7 @@ def test_build_dist_zips():
         ver = build_dist.version()
         top = "DummyEffectMaker_maya_%s/" % ver
         names = zipfile.ZipFile(maya_zip).namelist()
-        assert all(top + n in names for n in ("install.mel", "dfx_install.py", "INSTALL.txt", "README.md",
+        assert all(top + n in names for n in ("install.mel", "dfx_install.py", "INSTALL.txt", "README.md", "manual.html",
                                               "dummy_effect_maker/__init__.py",
                                               "dummy_effect_maker/tools/homing.py"))
         assert not [n for n in names if "/blender/" in n or n.endswith(".pyc") or "__pycache__" in n
@@ -478,11 +481,113 @@ def test_build_dist_zips():
         assert ver in text and u"install.mel" in text and "\r\n" in text   # 版入り・メモ帳で読める (CRLF)
         names = zipfile.ZipFile(blender_zip).namelist()
         assert "dummy_effect_maker_addon/__init__.py" in names
+        assert "dummy_effect_maker_addon/manual.html" in names
         assert "dummy_effect_maker_addon/dummy_effect_maker/blender/__init__.py" in names
+        # 説明書はツールの中にも入れる (ツールの「説明書」ボタンが開く)。中身は docs/manual.html と同じ
+        source = open(build_dist.MANUAL, "rb").read()
+        assert zipfile.ZipFile(maya_zip).read(top + "dummy_effect_maker/manual.html") == source
+        assert zipfile.ZipFile(blender_zip).read("dummy_effect_maker_addon/dummy_effect_maker/manual.html") == source
         init = zipfile.ZipFile(blender_zip).read("dummy_effect_maker_addon/__init__.py").decode("utf-8")
         assert '"version": %r,' % (tuple(int(n) for n in ver.split(".")),) in init
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+def test_manual():
+    """説明書 (manual.html) をツールから開く: ファイルの場所、タブ・ツール・種類ごとの場所 (アンカー)、開く URL。"""
+    import io
+    import re
+    from dummy_effect_maker import catalog, manual
+    from dummy_effect_maker.core import registry
+    path = manual.path()
+    assert path and os.path.basename(path) == "manual.html" and manual.available()
+    html = io.open(path, encoding="utf-8").read()
+    ids = set(re.findall(r'id="([^"]+)"', html))
+    # 表のアンカーは全部、説明書の中にある
+    assert set(manual.TAB_ANCHORS.values()) <= ids
+    assert set(manual.LABEL_ANCHORS.values()) <= ids
+    # 全部のタブ・ツール・エフェクトの種類に、説明の場所がある (タブはタブの見出し、ツールはカード)
+    tools = registry.discover("dummy_effect_maker.tools")
+    tabs = set(tab for tab, _ in registry.group_by_tab(tools))
+    assert all(manual.anchor_for_tab(tab).startswith("tab-") for tab in tabs)
+    for tool in tools:
+        anchor = manual.anchor_for_tool(tool)
+        assert anchor in ids and (anchor not in manual.TAB_ANCHORS.values() or tool.label == u"お化けブラーを更新"), \
+            tool.label
+    for spec in catalog.specs():
+        assert manual.anchor_for_label(spec.label) in ids - set(manual.TAB_ANCHORS.values()), spec.label
+    # 長い名前を先に見る (トンネルはスピードラインと別のカード)。知らない名前はタブの所、それも無ければ最初
+    assert manual.anchor_for_label(u"スピードライン (トンネル) を更新") == "tunnel"
+    assert manual.anchor_for_label(u"スピードラインを更新") == "speed"
+    assert manual.anchor_for_label(u"地霧 (這う霧)") == "groundfog" and manual.anchor_for_label(u"霧 (霧の板)") == "fog"
+    assert manual.anchor_for_label(u"知らないツール", u"天候") == "tab-weather"
+    assert manual.anchor_for_label(u"知らないツール") == "" and manual.anchor_for_tab(u"無いタブ") == ""
+    # URL: file: で始まり、日本語のフォルダ名は % で書く。# で場所
+    url = manual.file_url(os.path.join(tempfile.gettempdir(), u"説明", "manual.html"), "focus")
+    assert url.startswith("file:///") and url.endswith("/manual.html#focus") and u"説明" not in url and "%" in url
+    # 開く (テストではブラウザを開かない): 場所なしは説明書そのもの、場所ありは中継ページ (Windows で # が捨てられるため)
+    opened = []
+    orig = manual._launch
+    manual._launch = opened.append
+    d = tempfile.mkdtemp()
+    try:
+        assert manual.open_manual("", folder=d) == manual.file_url(path) and opened == [manual.file_url(path)]
+        assert not os.listdir(d)
+        target = manual.open_manual("focus", folder=d)
+        relay = os.path.join(d, manual.REDIRECT_NAME)
+        assert target == manual.file_url(path, "focus") and opened[-1] == manual.file_url(relay)
+        text = io.open(relay, encoding="utf-8").read()
+        assert 'location.replace("%s")' % target in text and 'href="%s"' % target in text
+        # 説明書が無い時は何も開かない
+        orig_path = manual.path
+        manual.path = lambda: None
+        try:
+            assert manual.open_manual("focus", folder=d) is None and len(opened) == 2 and not manual.available()
+        finally:
+            manual.path = orig_path
+    finally:
+        manual._launch = orig
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_crayon_texture():
+    """質感 (クレヨン): 集中線・スピードラインに「質感」(すぐ反映)。かすれの形・紙の目のずれの計算。"""
+    from dummy_effect_maker import crayon
+    from dummy_effect_maker.tools import focus_lines as fl, speed_lines as sl
+    for mod, tool in ((fl, fl.FocusLinesTool), (sl, sl.SpeedLinesTool)):
+        names = [p.name for p in tool.params]
+        at = names.index("opacity") + 1
+        assert names[at:at + len(crayon.PARAM_NAMES)] == list(crayon.PARAM_NAMES)
+        assert sorted(crayon.LIVE_NAMES + crayon.REBUILD_NAMES) == sorted(crayon.PARAM_NAMES)
+        assert all(n in mod.LIVE_PARAMS for n in crayon.LIVE_NAMES)
+        assert all(n in mod.REBUILD_PARAMS for n in crayon.REBUILD_NAMES)   # 紙の目の動きは作り直し (更新)
+        by = dict((p.name, p) for p in tool.params)
+        assert by["texture"].default == crayon.TEXTURE_NONE and by["texture"].choices == crayon.TEXTURES
+        assert by["grain_size"].percent and by["grain_amount"].percent and not by["grain_interval"].percent
+        assert by["grain_motion"].default == crayon.MOTION_FIXED and by["grain_motion"].choices == crayon.MOTIONS
+        assert not by["grain_speed"].percent and not by["grain_angle"].percent
+    # 大きさ: 0 で一番細かい、1 で一番粗い (粒の数が減る)
+    assert crayon.frequency(0.0) == crayon.GRAIN_FINEST and abs(crayon.frequency(1.0) - crayon.GRAIN_COARSEST) < 1e-9
+    assert crayon.frequency(0.2) > crayon.frequency(0.6)
+    # かすれ: 大きいほど透ける所が増える。境目の中はなめらかに 0 → 1
+    stats = crayon.MAYA_STATS
+    lo, hi = crayon.threshold(0.35, stats)
+    assert lo < hi and crayon.mask(lo - 0.01, 0.35, stats) == 0.0 and crayon.mask(hi + 0.01, 0.35, stats) == 1.0
+    assert abs(crayon.mask((lo + hi) / 2, 0.35, stats) - 0.5) < 1e-9
+    assert crayon.threshold(0.8, stats)[0] > crayon.threshold(0.2, stats)[0]
+    # 紙の目のずれ: 間隔 0 なら動かない。間隔ごとに変わり、間隔の中は同じ
+    assert crayon.shift(1, 17, 0) == (0.0, 0.0, 0.0)
+    assert crayon.shift(1, 3, 3) == crayon.shift(1, 5, 3) != crayon.shift(1, 6, 3)
+    assert all(0.0 <= c <= crayon.SHIFT for c in crayon.shift(4, 9, 2))
+    # 流す: 向き (度) と速さで、フレームに比例して進む。ほかの動きでは進まない
+    assert crayon.scroll(crayon.MOTION_FIXED, 0.0, 0.1, 10) == (0.0, 0.0)
+    assert crayon.scroll(crayon.MOTION_ATTACHED, 0.0, 0.1, 10) == (0.0, 0.0)
+    dx, dy = crayon.scroll(crayon.MOTION_SCROLL, 0.0, 0.1, 10)
+    assert abs(dx - 1.0) < 1e-9 and abs(dy) < 1e-9
+    dx, dy = crayon.scroll(crayon.MOTION_SCROLL, 90.0, 0.2, 5)
+    assert abs(dx) < 1e-9 and abs(dy - 1.0) < 1e-9
+    # 線と一緒: 線ごとに違うずれ (0 本目も 0 ではない = 固定の時とも違う模様)
+    assert crayon.line_offset(0) == crayon.LINE_STEP and crayon.line_offset(3) == 4 * crayon.LINE_STEP
 
 
 def test_tab_notes():

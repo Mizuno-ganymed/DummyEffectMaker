@@ -25,6 +25,15 @@
     ($p / 正規直交の $X $Y $Z / $S / $vis)
 - `dummy_effect_maker/composition.py` … 構図ガイドの線と使い方の文章 (Maya / Blender / 使い方のウインドウで共通。画面の (u, v) で書く)
 - `dummy_effect_maker/aura.py` … 弾にまとわりつく雷 (ビーム・エネルギー弾の「雷をまとう」) の形とパラメータ (Maya / Blender で共通)
+- `dummy_effect_maker/crayon.py` … 集中線・スピードラインの「質感」(クレヨンのかすれ) のパラメータと計算 (Maya / Blender で共通)。
+  Maya は solidFractal → setRange (`focus_lines.build_grain`)、Blender はノイズ → Map Range (`blender/tools/focus_lines.add_grain`)。
+  ノイズの散らばり・粒の大きさがホストで違うので `MAYA_STATS` / `BLENDER_STATS` / `MAYA_GRAIN_SCALE` で合わせる
+  (実際の描画で測った値。Maya は Viewport 2.0)。紙の目の動き「線と一緒」は、Maya は線ごとのメッシュ + テクスチャ参照オブジェクト
+  (`focus_lines.grain_copy`。インスタンスは参照を線ごとに持てない)、Blender は頂点の属性 `dfx_grainco`
+- `dummy_effect_maker/manual.py` … 図付きの説明書 (docs/manual.html) をツールの中から開く (「説明書」ボタン。Maya はランチャーの右上・
+  オプション・アトリビュートエディタ、Blender はサイドバー)。タブ名・ツールの名前の始まり → 説明書の中の場所 (`id`) の表を持つ。
+  場所を指定して開く時は一時フォルダの中継ページを通す (Windows では file: の URL の # から後ろが捨てられるため)。
+  テストでは `manual._launch` を差し替えて、ブラウザを開かない
 - `dummy_effect_maker/tab_notes.py` … タブの一番上に出す説明 (タブ名 → 文。ランチャーと Blender のサイドバーで共通)。タブに説明を足す時はここだけ
 - Blender は Z が上。motion.py に渡す前に `mo.yup_vector` / `_wx.yup(matrix)` で Y が上に直す
 - `catalog.py` … 全部の種類の一覧 (書き出し・アトリビュートエディタ・プリセットが使う)
@@ -46,12 +55,16 @@
 4. 読み込み (プリセット) の作り直しが特別なら `tools/preset.py` の `rebuilder`
 5. テスト: `tests/test_core.py` (タブの並び・`wx.KINDS` の数・計算)、`tests/maya_verify.py` に節を 1 つ
    (末尾の `SECTIONS` にも足す)、`tests/blender_verify.py` に節を 1 つ (末尾の一覧にも足す)
-6. README.md (タブの説明・エフェクトの節・ファイル一覧)
+6. README.md (タブの説明・エフェクトの節・ファイル一覧) と docs/manual.html (図付きの説明書。カードを 1 つ)、
+   `manual.py` の `LABEL_ANCHORS` (ツールの名前の始まり → カードの `id`。タブを足したら `TAB_ANCHORS` も)
 
 ## 配布
 
 - `python scripts/build_dist.py` で `dist/` に Maya 用 (install.mel をドラッグで入れる) と Blender 用 (アドオン) の zip。
   版は `dummy_effect_maker/__init__.py` の `__version__`。インストーラ・説明書は `scripts/dist/`
+- 図付きの説明書 `docs/manual.html` も両方の zip に入る (1 ファイルで完結。外部の読み込みなし)。zip の一番上 (入れる前に読む用) と、
+  `dummy_effect_maker/manual.html` (ツールの「説明書」ボタンが開く) の 2 か所。元は docs/ の 1 つだけ (リポジトリではそれを開く)。
+  ツール・パラメータを変えたら README と一緒にこちらも直す
 - 配る相手は社内・チーム (説明書は日本語。ライセンス表記は無し)
 
 ## テスト
@@ -68,6 +81,12 @@
 
 - 長いテスト (Maya の全部) はバックグラウンドで動かす
 - 変更したら、少なくとも単体と、関係する Maya の節・Blender を通してから渡す。最後に Maya の全部も通す
+
+- **Maya の見た目を画像で確かめる**: mayapy でシーンを一時フォルダに保存して、
+  `"C:/Program Files/Autodesk/Maya2027/bin/Render.exe" -r hw2 -cam persp -x 960 -y 540 -s 1 -e 1 -of png -im <名前> -rd <出力先> <シーン.ma>`
+  (Hardware 2.0 = Viewport 2.0 と同じ描画。画面なしで動く。出力は `<名前>.png.0001`。背景は透明)。
+  シェーディングの値だけなら `MRenderUtil.sampleShadingNetwork` (tests/maya_verify.py の `_shade`)。ただしソフトウェアの評価なので
+  3D テクスチャの値は Viewport 2.0 と少し違い、テクスチャ参照オブジェクトも見ない
 
 ## つまずいた所 (繰り返さないように)
 

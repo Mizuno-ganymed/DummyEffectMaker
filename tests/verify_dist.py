@@ -50,9 +50,10 @@ def run_maya():
     tmp, out, maya_zip, _ = build_and_extract()
     ver = build_dist.version()
     src = os.path.join(out, os.path.basename(maya_zip)[:-4], "DummyEffectMaker_maya_%s" % ver)
-    check("Maya の zip: install.mel・説明書・README・ツール (Blender のコードは入れない)",
+    check("Maya の zip: install.mel・説明書・README・図付きの使い方・ツール (Blender のコードは入れない)",
           all(os.path.exists(os.path.join(src, n)) for n in ("install.mel", "dfx_install.py", "INSTALL.txt",
-                                                              "README.md", "dummy_effect_maker/__init__.py"))
+                                                              "README.md", "manual.html",
+                                                              "dummy_effect_maker/__init__.py"))
           and not os.path.exists(os.path.join(src, "dummy_effect_maker", "blender")))
     dest = os.path.join(tmp, "user_maya_scripts")
     os.environ["DFX_INSTALL_DIR"] = dest
@@ -78,6 +79,10 @@ def run_maya():
     root = execute(focus_lines.FocusLinesTool(), ctx)
     beam = execute(homing.HomingTool(), ctx)
     check("入れたツールでエフェクトを作れる (集中線・ビーム)", cmds.objExists(root) and cmds.objExists(beam))
+    from dummy_effect_maker import manual
+    check("説明書も一緒に入る (ツールの「説明書」ボタンが、入れた所の manual.html を開く)",
+          os.path.normcase(manual.path() or "") == os.path.normcase(os.path.join(dest, "dummy_effect_maker",
+                                                                                 "manual.html")), str(manual.path()))
     # 入れ直し (新しい版で上書き): 前の版は置き換わり、読み込み直される
     marker = os.path.join(dest, "dummy_effect_maker", "old_file.txt")
     open(marker, "w").close()
@@ -109,6 +114,14 @@ def run_blender():
     from dummy_effect_maker.blender import ui
     from dummy_effect_maker.blender.tools import homing as bh
     check("サイドバーのタブ・ツールが登録される", len(ui._TOOLS) > 40 and hasattr(bpy.types, "DFX_PT_selected"))
+    from dummy_effect_maker import manual
+    opened = []
+    manual._launch = opened.append   # テストではブラウザを開かない
+    res = bpy.ops.dfx.open_manual(anchor="")
+    inside = os.path.join(folder, "dummy_effect_maker_addon", "dummy_effect_maker", "manual.html")
+    check("説明書もアドオンの中に入る (「説明書」ボタンがそれを開く)",
+          res == {"FINISHED"} and os.path.normcase(manual.path() or "") == os.path.normcase(inside)
+          and opened == [manual.file_url(inside)], str((manual.path(), opened)))
     tool = [t for t in ui._TOOLS if isinstance(t, bh.HomingTool)][0]
     tool.reset_values()
     cat, name = ui.operator_idname(tool).split(".")

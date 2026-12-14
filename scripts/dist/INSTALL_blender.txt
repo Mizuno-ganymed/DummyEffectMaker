@@ -15,4 +15,6 @@ Dummy Effect Maker (Blender 版) {version} の入れ方
   2. Blender を再起動して、新しい zip を同じように入れる
 
 ■ 使う
-  使い方は Maya 版の README.md の「Blender 版」の所を見てください。
+  使い方は、サイドバーの各タブの一番上の「説明書 (このタブ)」ボタンで開きます (図付き。ブラウザで開く)
+  (Maya 版と同じパラメータです。Blender 版の違いは「Blender 版」の節)。
+  入れる前に読む時は、zip の中の manual.html だけ取り出して開いてください (同じ物です)。

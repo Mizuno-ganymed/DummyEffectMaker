@@ -81,6 +81,7 @@ def build(root, v):
 
     count = int(v["count"])
     mat = rt.flat_material(root.name + "_mat", v["color"], v["opacity"], owner=root)
+    bfl.add_grain(mat, bfl.is_attached(v))
     n = msl.WIDTH_SAMPLES
     # 上側 j と下側 j (同じ x) を結ぶ四角を並べる
     faces = [(j, n + j, n + j + 1, j + 1) for j in range(n - 1)]
@@ -151,10 +152,15 @@ def update(root, frame):
     mats = lines.data.materials
     if len(mats) and mats[0] is not None:
         rt.set_material(mats[0], v["color"], v["opacity"])
+        bfl.set_grain(mats[0], v, v["seed"], frame)
     bfl.check_frame(root, bfl.camera_of(root), v["distance"])
     band, half_height = band_state(root, frame)
     region = region_at(root, frame, band)
-    bfl.write_vertices(lines, line_vertices(v, frame, band, half_height, region, seeds_of(lines)))
+    co = line_vertices(v, frame, band, half_height, region, seeds_of(lines))
+    bfl.write_vertices(lines, co)
+    if bfl.is_attached(v) and len(co):   # 線の根元 = 入りの端の中心 (上側と下側の最初の頂点の間)
+        per = co.reshape(-1, LINE_VERTS, 3)
+        bfl.write_grain(lines, bfl.grain_coords(co, (per[:, 0] + per[:, msl.WIDTH_SAMPLES]) / 2.0))
 
 
 bd.register_builder(msl.EFFECT_TYPE, msl.stored_params, msl.LIVE_PARAMS, build, update)

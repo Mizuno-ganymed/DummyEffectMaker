@@ -18,7 +18,10 @@ Dummy Effect Maker (Maya 版) {version} の入れ方
       import dummy_effect_maker
       dummy_effect_maker.show()
 
-  使い方は同梱の README.md を見てください。
+  使い方は、ランチャーの右上の「？ 説明書」ボタンで開きます (図付き。ブラウザで開く。
+  今開いているタブの説明の所が開きます)。オプションの画面とアトリビュートエディタにも同じボタンがあります。
+  入れる前に読む時は、このフォルダの manual.html を開いてください (同じ物です)。
+  細かい所まで全部書いたものは README.md です。
 
 ■ 新しい版に入れ替える
   新しい版の zip を展開して、同じように install.mel をドラッグ＆ドロップするだけです

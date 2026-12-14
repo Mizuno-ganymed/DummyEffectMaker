@@ -8,11 +8,13 @@
     - 動かす物 (範囲の箱・出る場所・爆心など) とつながった物 (カメラ・風) は、ボタンで選べる
     - 上の「保存」「読み込み」で、パラメータをプリセット (.json) に保存・読み込みする (全部の種類で共通)
     - 上の「削除」で、選んでいるエフェクトだけを削除する (確認してから。Ctrl+Z で戻せる)
+    - 下の「説明書」で、表示しているエフェクトの説明 (図付き) をブラウザで開く
 
 Maya とのやり取りは backend (tools/_attr_backend.py の MayaAttributeBackend) に任せる。
 """
 from __future__ import absolute_import
 
+from .. import manual
 from .param_dialog import _make_editor
 from .qt import QtCore, QtWidgets
 
@@ -34,14 +36,17 @@ class AttributeEditor(QtWidgets.QWidget):
     run_update(effect_type, root): 「更新」ボタンで呼ぶ。
     run_preset(action): 「保存」(action = "save") /「読み込み」("load") で呼ぶ (対象のルートは選択済み)。
     run_delete(): 「削除」で呼ぶ (対象のルートは選択済み。確認は済んでいる)。
+    open_manual(anchor): 「説明書」で呼ぶ (anchor は説明書の中の場所)。
     """
 
-    def __init__(self, backend, run_update=None, run_preset=None, run_delete=None, parent=None):
+    def __init__(self, backend, run_update=None, run_preset=None, run_delete=None, open_manual=None,
+                 parent=None):
         super(AttributeEditor, self).__init__(parent)
         self.backend = backend
         self.run_update = run_update
         self.run_preset = run_preset
         self.run_delete = run_delete
+        self.open_manual = open_manual
         self.confirm = self._ask   # (見出し, 文) → True / False。テストで差し替える
         self.root = None
         self.effect_type = None
@@ -98,9 +103,13 @@ class AttributeEditor(QtWidgets.QWidget):
         self.update_button.clicked.connect(self._on_update)
         self.root_button = QtWidgets.QPushButton(u"ルートを選択")
         self.root_button.clicked.connect(lambda: self.root and self.backend.select([self.root]))
+        self.manual_button = QtWidgets.QPushButton(u"？ " + manual.LABEL)
+        self.manual_button.setToolTip(manual.TOOLTIP + u"\n表示しているエフェクトの説明の所が開きます。")
+        self.manual_button.clicked.connect(self._on_manual)
         buttons = QtWidgets.QHBoxLayout()
         buttons.addWidget(self.root_button)
         buttons.addWidget(self.update_button, 1)
+        buttons.addWidget(self.manual_button)
 
         # 中身を枠で囲む (ロック中は黄色い枠)
         self.panel = QtWidgets.QFrame()
@@ -189,6 +198,7 @@ class AttributeEditor(QtWidgets.QWidget):
         self.links_box.setVisible(False)
         self.update_button.setEnabled(False)
         self.root_button.setEnabled(False)
+        self.manual_button.setEnabled(False)
         if hasattr(self, "panel"):
             self._apply_lock_style()
 
@@ -244,6 +254,7 @@ class AttributeEditor(QtWidgets.QWidget):
         label = spec.label if spec else effect_type
         self.header.setText(u"%s  —  %s" % (self.backend.short(root), label))
         self.root_button.setEnabled(True)
+        self.manual_button.setEnabled(spec is not None and self.open_manual is not None)
         self._apply_lock_style()
         if spec is None:
             self.note.setText(u"この種類のパラメータは表示できません")
@@ -454,6 +465,14 @@ class AttributeEditor(QtWidgets.QWidget):
         self.run_delete()
         self.root = None
         self.refresh()
+
+    def manual_anchor(self):
+        """表示しているエフェクトの、説明書の中の場所。"""
+        return manual.anchor_for_label(self.spec.label) if self.spec else ""
+
+    def _on_manual(self):
+        if self.open_manual is not None:
+            self.open_manual(self.manual_anchor())
 
     def _on_update(self):
         if self.root is None or self.run_update is None:

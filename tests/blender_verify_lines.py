@@ -615,6 +615,120 @@ def l07_density_view():
 
 
 @section
+def l08_crayon():
+    """質感 (クレヨン): ノイズ → Map Range で不透明度を削る (Maya 版と同じ crayon の値)。すぐ反映。"""
+    from dummy_effect_maker import crayon
+    new_scene()
+    cam = scene_camera()
+    select(cam)
+    op(bfl.FocusLinesTool, count=20, motion=mfl.MOTION_STATIC)
+    root = bpy.data.objects.get("dfx_focusLines1")
+    mat = bfl.part(root, bfl.LINES_PART).data.materials[0]
+    nodes = mat.node_tree.nodes
+    rng, mapping = nodes.get("dfx_grain_range"), nodes.get("dfx_grain_map")
+    goto(1)
+    check("質感: ノイズのノードがあり、既定 (なし) は透けない (ノイズより十分低い下・上)",
+          rng is not None and nodes.get("dfx_grain_noise") is not None
+          and nodes["dfx_mix"].inputs[0].is_linked and rng.inputs["From Max"].default_value < -5
+          and abs(rng.inputs["To Max"].default_value - 1.0) < 1e-6)
+    root["dfx_texture"] = crayon.TEXTURE_CRAYON
+    root["dfx_opacity"] = 60.0
+    goto(2)
+    lo, hi = crayon.threshold(0.5, crayon.BLENDER_STATS)
+    f = crayon.frequency(0.2)
+    check("クレヨン: すぐ反映 (かすれ 50 の下・上、不透明度 60、粒の数)",
+          abs(rng.inputs["From Min"].default_value - lo) < 1e-6
+          and abs(rng.inputs["From Max"].default_value - hi) < 1e-6
+          and abs(rng.inputs["To Max"].default_value - 0.6) < 1e-6
+          and near(tuple(mapping.inputs["Scale"].default_value), (f, f, f)))
+    root["dfx_grain_interval"] = 3
+    seed = root["dfx_seed"]
+    ok = True
+    for t in (3, 4, 7):
+        goto(t)
+        ok = ok and near(tuple(mapping.inputs["Location"].default_value), crayon.shift(seed, t, 3))
+    check("ざらつきが変わる間隔 3: 紙の目のずれは Maya 版と同じ crayon.shift", ok)
+
+    select(cam)
+    op(bsl.SpeedLinesTool, count=10, texture=crayon.TEXTURE_CRAYON, grain_amount=0.6)
+    sroot = bpy.data.objects.get("dfx_speedLines1")
+    smat = bfl.part(sroot, bfl.LINES_PART).data.materials[0]
+    goto(5)
+    lo, hi = crayon.threshold(0.6, crayon.BLENDER_STATS)
+    check("スピードライン: 質感 クレヨン (作成時に選ぶ)",
+          abs(smat.node_tree.nodes["dfx_grain_range"].inputs["From Min"].default_value - lo) < 1e-6)
+    root["dfx_grain_interval"] = 0
+
+    # 紙の目の動き: 流す (ノイズを読む場所を、進む向きの逆へずらす)
+    check("紙の目の動き: 既定は画面に固定 (メッシュの座標でノイズを読む。頂点の属性は作らない)",
+          root["dfx_grain_motion"] == crayon.MOTION_FIXED and nodes.get("dfx_grain_attr") is None
+          and mapping.inputs["Vector"].links[0].from_socket.name == "Object"
+          and bfl.GRAIN_ATTR not in bfl.part(root, bfl.LINES_PART).data.attributes)
+    root["dfx_grain_motion"] = crayon.MOTION_SCROLL
+    root["dfx_grain_angle"] = 90.0
+    root["dfx_grain_speed"] = 0.2
+    goto(5)
+    rt.update_root(root)
+    check("流す: 向き 90・速さ 0.2 → 5 フレームで上へ 1.0 (ノイズを読む場所は下へ 1.0 × 粒の数)",
+          near(tuple(mapping.inputs["Location"].default_value), (0.0, -f * 1.0, 0.0), 1e-3),
+          str(tuple(mapping.inputs["Location"].default_value)))
+
+    # 線と一緒: 作り直すと、ノイズを読む場所が頂点の属性になる (線の根元からの位置 + 線ごとのずれ)
+    new_scene()
+    cam = scene_camera()
+    select(cam)
+    op(bfl.FocusLinesTool, count=12, motion=mfl.MOTION_GROW, grow_frames=6, texture=crayon.TEXTURE_CRAYON,
+       grain_motion=crayon.MOTION_ATTACHED)
+    root = bpy.data.objects.get("dfx_focusLines1")
+    lines = bfl.part(root, bfl.LINES_PART)
+    nodes = lines.data.materials[0].node_tree.nodes
+    check("線と一緒: ノイズを読む場所は頂点の属性 (dfx_grainco)",
+          nodes.get("dfx_grain_attr") is not None and nodes["dfx_grain_attr"].attribute_name == bfl.GRAIN_ATTR
+          and nodes["dfx_grain_map"].inputs["Vector"].links[0].from_node == nodes["dfx_grain_attr"])
+
+    def grain_of(f):
+        goto(f)
+        rt.update_root(root)
+        import numpy as np
+        g = np.zeros(len(lines.data.vertices) * 3, dtype=np.float32)
+        lines.data.attributes[bfl.GRAIN_ATTR].data.foreach_get("vector", g)
+        return g.reshape(12, -1, 3).astype(float), bfl.read_vertices(lines).reshape(12, -1, 3)
+
+    g, co = grain_of(4)
+    # 本体の根元 (頂点 0 と 3 の中点 = 画面の端) が、線ごとのノイズの原点 (x, y = 0)。奥行きは線ごとのずれ
+    base = (g[:, 0, :] + g[:, 3, :]) / 2.0
+    ok_base = all(abs(base[i][0]) < 1e-5 and abs(base[i][1]) < 1e-5
+                  and abs(base[i][2] - crayon.line_offset(i)) < 1e-5 for i in range(12))
+    # 属性は「頂点の位置 - 根元」: 線の中の形 (頂点どうしの差) はそのまま
+    same_shape = abs((g[:, 1, :2] - g[:, 0, :2]) - (co[:, 1, :2] - co[:, 0, :2])).max() < 1e-5
+    check("線と一緒: 根元が原点・線ごとに奥行きがずれる・線の形はそのまま", ok_base and same_shape,
+          str((ok_base, same_shape)))
+
+    select(cam)
+    op(bsl.SpeedLinesTool, count=8, speed_random=0.0, texture=crayon.TEXTURE_CRAYON,
+       grain_motion=crayon.MOTION_ATTACHED)
+    sroot = bpy.data.objects.get("dfx_speedLines1")
+    slines = bfl.part(sroot, bfl.LINES_PART)
+    import numpy as np
+
+    def sgrain(f):
+        goto(f)
+        rt.update_root(sroot)
+        g = np.zeros(len(slines.data.vertices) * 3, dtype=np.float32)
+        slines.data.attributes[bfl.GRAIN_ATTR].data.foreach_get("vector", g)
+        return g.reshape(8, -1, 3).astype(float), bfl.read_vertices(slines).reshape(8, -1, 3)
+
+    g1, c1 = sgrain(3)
+    g2, c2 = sgrain(4)
+    # 画面の中を流れている途中の線 (入り直していない線): 線は進むが、ノイズを読む場所は変わらない
+    moved = np.abs(c2[:, 0, 0] - c1[:, 0, 0])
+    flowing = (moved > 1e-3) & (moved < 1.0)
+    still = np.abs(g2 - g1).max(axis=(1, 2))
+    check("スピードライン 線と一緒: 線が進んでも、線の上のノイズを読む場所は変わらない (紙の目が線に付いて動く)",
+          flowing.sum() >= 3 and still[flowing].max() < 1e-5, str((int(flowing.sum()), float(still[flowing].max()))))
+
+
+@section
 def l05_delete_all():
     op(bfl.FocusLinesTool, count=5)
     op(bscene.DeleteAllTool)
@@ -627,7 +741,7 @@ def l05_delete_all():
 
 
 for fn in (l01_register, l02_focus_create, l03_focus_motion, l04_speed_lines, l06_settles, l07_density_view,
-           l05_delete_all):
+           l08_crayon, l05_delete_all):
     fn()
 fails = [r for r in RESULTS if not r[1]]
 print("\nSUMMARY: %d passed, %d failed" % (len(RESULTS) - len(fails), len(fails)))

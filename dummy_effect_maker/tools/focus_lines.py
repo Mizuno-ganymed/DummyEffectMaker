@@ -47,6 +47,7 @@ import math
 import random
 
 from ..core import BaseTool, Param, ToolError
+from .. import crayon
 
 EFFECT_TYPE = "focus_lines"
 CAMERA_ATTR = "dfx_camera"
@@ -63,11 +64,11 @@ LINE_THICKNESS_ATTR = "dfx_thick"   # 太さの倍率
 CREATE_PARAMS = ("focus_radius",)
 FOCUS_DEFAULT_RADIUS = 0.3
 LIVE_PARAMS = ("length", "thickness", "tip_shape", "tip_width", "overscan",
-               "color", "opacity", "distance", "density_show")
+               "color", "opacity") + crayon.LIVE_NAMES + ("distance", "density_show")
 DENSITY_VIEW_COLOR = (0.2, 0.85, 1.0)   # むらの表示の線の色 (水色)
 VIEW_ONLY_ATTR = "dfx_viewOnly"         # ビューポートで見るだけの物 (ベイクで消す)
 REBUILD_PARAMS = ("count", "length_random", "thickness_random", "density_noise", "density_clumps",
-                  "density_period", "seed", "motion", "grow_frames", "flicker_interval")
+                  "density_period", "seed", "motion", "grow_frames", "flicker_interval") + crayon.REBUILD_NAMES
 # 前の版で作った集中線 (このアトリビュートが無い) を更新する時の値 (見た目が変わらないように)
 OLD_DEFAULTS = {"density_noise": 0.0}
 
@@ -408,6 +409,7 @@ class FocusLinesTool(BaseTool):
                       u"線の根元が画面の中に見える時 (ゲートの外も写る時など) は大きくする"),
         Param("color", u"色", (1.0, 1.0, 1.0), kind="color"),
         Param("opacity", u"不透明度", 1.0, minimum=0.0, maximum=1.0, step=0.1),
+    ] + crayon.params() + [
         Param("distance", u"カメラからの距離", 1.0, minimum=0.001, step=0.5,
               tooltip=u"線を置く位置。物体より手前になるよう小さめに\n"
                       u"(ただしカメラのニアクリップより大きく)"),
@@ -616,16 +618,100 @@ def build_camera_frame(cmds, root, prefix, camera, distance_plug, owned):
     return frame
 
 
-def build_material(cmds, mu, prefix, attr, v, owned):
-    """色・不透明度がルートのアトリビュートにつながったマテリアル。シェーディンググループを返す。"""
+def build_material(cmds, mu, prefix, attr, v, owned, frame=None):
+    """色・不透明度がルートのアトリビュートにつながったマテリアル。シェーディンググループを返す。
+
+    frame (画面の横幅の半分 = 1 の空間) を渡すと、質感 (クレヨンのかすれ) も付ける (build_grain)。
+    """
     shader, sg = mu.create_surface_shader(prefix + "_mat", v["color"], 1.0 - v["opacity"])
     cmds.connectAttr(attr("color"), shader + ".outColor", force=True)
     inv = cmds.createNode("reverse", name=prefix + "_transparency")
+    opacity = build_grain(cmds, prefix, attr, frame, owned) if frame else attr("opacity")
     for axis in "XYZ":
-        cmds.connectAttr(attr("opacity"), inv + ".input" + axis)
+        cmds.connectAttr(opacity, inv + ".input" + axis)
     cmds.connectAttr(inv + ".output", shader + ".outTransparency", force=True)
     owned.extend([shader, sg, inv])
     return sg
+
+
+def build_grain(cmds, prefix, attr, frame, owned):
+    """質感 (crayon): 画面に貼ったノイズで不透明度を削る。かすれた後の不透明度のプラグを返す。
+
+    solidFractal (3D。置き場所 _grainPlace は frame の子なので、紙の目は画面に貼り付く) →
+    setRange (ノイズの下〜上 → 0〜不透明度。質感が「なし」の時は下・上をノイズより十分低くして常に不透明度)。
+    大きさ・かすれ・ざらつきが変わる間隔はエクスプレッション (_grainExpr) が置き場所と setRange に書く。
+    条件分岐・掛け算のノードを使わないのは、ベイクで「動きを作っていたノード」として消されないように。
+    """
+    place = cmds.shadingNode("place3dTexture", asUtility=True, name=prefix + "_grainPlace")
+    place = cmds.ls(cmds.parent(place, frame, relative=True)[0], long=True)[0]
+    cmds.setAttr(place + ".visibility", 0)
+    tex = cmds.shadingNode("solidFractal", asTexture=True, name=prefix + "_grain")
+    cmds.connectAttr(place + ".worldInverseMatrix[0]", tex + ".placementMatrix")
+    cmds.setAttr(tex + ".depth", 1, 3)
+    rng = cmds.createNode("setRange", name=prefix + "_grainRange")
+    cmds.connectAttr(tex + ".outAlpha", rng + ".valueX")
+    cmds.setAttr(rng + ".minX", 0.0)
+    cmds.connectAttr(attr("opacity"), rng + ".maxX")
+    mean, sd = crayon.MAYA_STATS
+    r, p, g = attr("x").split(".")[0], _short(place), _short(rng)
+    lines = [u"float $sd = {r}.dfx_seed;",
+             u"float $s = 1.0 / ({scale} * {fine} * pow({coarse} / {fine}, clamp(0, 1, {r}.dfx_grain_size)));",
+             u"{p}.scaleX = $s; {p}.scaleY = $s; {p}.scaleZ = $s;",
+             u"float $gX = 0; float $gY = 0; float $gZ = 0;",
+             u"if ({r}.dfx_grain_motion == 1) {{   // 流す: 置き場所ごと紙の目を進める",
+             u"    $gX = {r}.dfx_grain_speed * frame * cosd({r}.dfx_grain_angle);",
+             u"    $gY = {r}.dfx_grain_speed * frame * sind({r}.dfx_grain_angle);",
+             u"}}"]
+    lines += [u"{p}.translate%s = $g%s + $s * %s;" % (axis, axis, crayon.mel_shift(c, u"{r}.dfx_grain_interval"))
+              for c, axis in enumerate("XYZ")]
+    lines += [u"float $t = {mean} + {sd} * ({frm} + {span} * clamp(0, 1, {r}.dfx_grain_amount));",
+              u"if ({r}.dfx_texture == 0) $t = -10;   // なし: ノイズより十分低い = いつも不透明度のまま",
+              u"{g}.oldMinX = $t - {soft}; {g}.oldMaxX = $t + {soft};"]
+    expr = cmds.expression(name=prefix + "_grainExpr", alwaysEvaluate=True, unitConversion="all",
+                           string=u"\n".join(lines).format(
+                               r=_short(r), p=p, g=g, scale=crayon.MAYA_GRAIN_SCALE,
+                               fine=crayon.GRAIN_FINEST, coarse=crayon.GRAIN_COARSEST,
+                               mean=mean, sd=sd, frm=crayon.THRESHOLD_FROM, span=crayon.THRESHOLD_SPAN,
+                               soft=crayon.SOFT * sd))
+    owned.extend([place, tex, rng, expr])
+    return rng + ".outValueX"
+
+
+def is_attached(v):
+    return v.get("grain_motion") == crayon.MOTION_ATTACHED
+
+
+def grain_refs_group(cmds, parent, prefix, owned):
+    """「線と一緒」の、テクスチャ参照オブジェクトを入れるグループ (隠す)。"""
+    grp = cmds.ls(cmds.group(empty=True, name=prefix + "_grainRefs", parent=parent), long=True)[0]
+    cmds.setAttr(grp + ".visibility", 0)
+    owned.append(grp)
+    return grp
+
+
+def grain_copy(cmds, src, name, parent, ref_parent, index):
+    """「線と一緒」の線 1 本分: 元メッシュと同じ形の線と、そのテクスチャ参照オブジェクト。(線, 参照)。
+
+    インスタンスは形 (シェイプ) を共有するので、参照オブジェクトを線ごとに持てない。
+    そこで線ごとに別のメッシュ (元メッシュの outMesh をつなぐ。太さのエクスプレッションもそのまま効く) にして、
+    同じ形の参照オブジェクトを付ける。3D のノイズは「参照オブジェクトの頂点の位置」で読まれるので、
+    参照を動かさなければ、線が動いても模様は線に付いたまま。参照は線ごとに奥行きをずらして置く
+    (crayon.line_offset。線ごとに違う模様になる)。回転・大きさは呼ぶ側が線と同じにする。
+    """
+    src_shape = cmds.listRelatives(src, shapes=True, fullPath=True)[0]
+    out = []
+    for nm, par in ((name, parent), (name + "Ref", ref_parent)):
+        node = cmds.createNode("transform", name=nm, parent=par)
+        shape = cmds.createNode("mesh", name=nm + "Shape", parent=node)
+        cmds.connectAttr(src_shape + ".outMesh", shape + ".inMesh")
+        for a in ("castsShadows", "receiveShadows"):
+            cmds.setAttr(shape + "." + a, 0)
+        out.append(cmds.ls(node, long=True)[0])
+    line, ref = out
+    cmds.connectAttr(cmds.listRelatives(ref, shapes=True, fullPath=True)[0] + ".message",
+                     cmds.listRelatives(line, shapes=True, fullPath=True)[0] + ".referenceObject")
+    cmds.setAttr(ref + ".translateZ", crayon.line_offset(index))
+    return line, ref
 
 
 def make_source(cmds, parent, name, points, owned):
@@ -692,7 +778,7 @@ if ({r}.dfx_tip_shape == 1) $k = clamp(0.01, 1, {r}.dfx_tip_width);
 """.format(r=prefix, s=src_shape)))
 
     # --- マテリアル (色・不透明度はライブ)
-    sg = build_material(cmds, mu, prefix, attr, v, owned)
+    sg = build_material(cmds, mu, prefix, attr, v, owned, frame=frame)
     cmds.sets([src, tail_src, tip_src], edit=True, forceElement=sg)
 
     # --- 線を並べる (配置の角度だけ使う。端までの距離はエクスプレッションが毎フレーム計算)
@@ -714,11 +800,19 @@ if ({r}.dfx_tip_shape == 1) $k = clamp(0.01, 1, {r}.dfx_tip_width);
         groups.append(grp)
         owned.append(grp)
     lines, parts = [], []
+    attached = is_attached(v)
+    ref_grp = grain_refs_group(cmds, frame, prefix, owned) if attached else None
     for i, (angle, _, length, thickness) in enumerate(layout):
-        line, tail, tip = [
-            cmds.ls(cmds.parent(cmds.instance(s, name="%s_%s_%03d" % (prefix, n, i + 1))[0],
-                                grp, relative=True)[0], long=True)[0]
-            for s, n, grp in zip((src, tail_src, tip_src), ("line", "tail", "tip"), groups)]
+        refs = None
+        if attached:   # 線と一緒: 線ごとに別のメッシュ + テクスチャ参照オブジェクト
+            pairs = [grain_copy(cmds, s, "%s_%s_%03d" % (prefix, n, i + 1), grp, ref_grp, i)
+                     for s, n, grp in zip((src, tail_src, tip_src), ("line", "tail", "tip"), groups)]
+            (line, tail, tip), refs = [p[0] for p in pairs], [p[1] for p in pairs]
+        else:
+            line, tail, tip = [
+                cmds.ls(cmds.parent(cmds.instance(s, name="%s_%s_%03d" % (prefix, n, i + 1))[0],
+                                    grp, relative=True)[0], long=True)[0]
+                for s, n, grp in zip((src, tail_src, tip_src), ("line", "tail", "tip"), groups)]
         parts.extend([line, tail, tip])
         for name, value in ((LINE_ANGLE_ATTR, math.degrees(angle)),
                             (LINE_LENGTH_ATTR, length), (LINE_THICKNESS_ATTR, thickness)):
@@ -731,7 +825,7 @@ if ({r}.dfx_tip_shape == 1) $k = clamp(0.01, 1, {r}.dfx_tip_width);
         elif schedules:
             _key_grow(cmds, line, schedules[i], v["grow_frames"])
         expr = cmds.expression(name="%s_lineShape_%03d" % (prefix, i + 1),
-                               string=_line_expression(root, focus, line, tail, tip),
+                               string=_line_expression(root, focus, line, tail, tip, refs),
                                alwaysEvaluate=True, unitConversion="all")
         owned.append(expr)
         lines.append(line)
@@ -839,15 +933,30 @@ def tip_layout(length, thickness, tip_round, tip_width):
     return length - radius, radius
 
 
-def _line_expression(root, focus, line, tail, tip):
+def _line_expression(root, focus, line, tail, tip, refs=None):
     """線 1 本のエクスプレッション。円の位置・大きさから位置・向き・長さを決める。
 
     元メッシュは x=0 が画面の端なので、本体・延長は translate = 画面の端、
     rotateZ = 円の中心から見た向き、scaleX = 長さ にする。丸い先端は本体の先に置く。
+    refs (「線と一緒」の時の、本体・延長・丸い先端のテクスチャ参照オブジェクト) には、線と同じ向き・大きさを書く。
+    位置は線の根元 (画面の端) を原点にしたまま動かさない (丸い先端だけ、根元から見た位置)。
     """
     r, f, l = _short(root), _short(focus), _short(line)
     tl, tp = _short(tail), _short(tip)
-    return u"""
+    extra = u""
+    if refs:
+        extra = u"""{rl}.rotateZ = $ang;
+{rl}.scaleX = $body;
+{rl}.scaleY = $th;
+{rt}.rotateZ = $ang;
+{rt}.scaleX = {r}.dfx_overscan;
+{rt}.scaleY = $th;
+{rp}.translateX = -$c * $body;
+{rp}.translateY = -$s * $body;
+{rp}.scaleX = $cap;
+{rp}.scaleY = $cap;
+""".format(r=r, rl=_short(refs[0]), rt=_short(refs[1]), rp=_short(refs[2]))
+    return extra.join((u"""
 float $asp = max(defaultResolution.deviceAspectRatio, 0.001);
 float $hh = 1.0 / $asp;
 float $px = {f}.translateX;
@@ -890,7 +999,7 @@ float $ey = $py + $s * $d;
 {tp}.scaleY = $cap;
 {tp}.visibility = $cap > 1e-6;
 """.format(r=r, f=f, l=l, tl=tl, tp=tp, a=LINE_ANGLE_ATTR, n=LINE_LENGTH_ATTR,
-           t=LINE_THICKNESS_ATTR)
+           t=LINE_THICKNESS_ATTR), u""))
 
 
 def _key_grow(cmds, line, cycles, grow_frames):

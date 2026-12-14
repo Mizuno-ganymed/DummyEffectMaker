@@ -28,6 +28,7 @@ import bpy
 from mathutils import Matrix
 
 from ...core import BaseTool, ToolError
+from ... import crayon
 from ...tools import focus_lines as mfl
 from .. import runtime as rt
 from . import _build as bd, _wx as wx
@@ -228,6 +229,97 @@ def mesh_object(root, name, frame, verts_per_line, faces_per_line, count, materi
     return obj
 
 
+GRAIN_ATTR = "dfx_grainco"   # 「線と一緒」の時の、ノイズを読む場所 (頂点の属性。毎フレーム書く)
+
+
+def add_grain(mat, attached=False):
+    """質感 (クレヨンのかすれ) のノードを flat_material に足す (Maya 版の build_grain と同じ考え)。
+
+    ノイズ (線のメッシュの座標 = _frame の座標。紙の目は画面に貼り付く) → Map Range
+    (ノイズの下〜上 → 0〜不透明度) → 色と透明の混ぜ具合。値は set_grain が毎フレーム書く。
+    attached (紙の目の動きが「線と一緒」) なら、ノイズを読む場所を頂点の属性 GRAIN_ATTR から取る
+    (線の根元からの位置 + 線ごとのずれ。write_grain が毎フレーム書く)。
+    """
+    nt = mat.node_tree
+    coord = nt.nodes.new("ShaderNodeTexCoord")
+    mapping = nt.nodes.new("ShaderNodeMapping")
+    noise = nt.nodes.new("ShaderNodeTexNoise")
+    rng = nt.nodes.new("ShaderNodeMapRange")
+    mapping.name, noise.name, rng.name = "dfx_grain_map", "dfx_grain_noise", "dfx_grain_range"
+    if hasattr(noise, "noise_dimensions"):
+        noise.noise_dimensions = "3D"
+    noise.inputs["Scale"].default_value = 1.0
+    noise.inputs["Detail"].default_value = 2.0
+    rng.clamp = True
+    if attached:
+        attr = nt.nodes.new("ShaderNodeAttribute")
+        attr.name = "dfx_grain_attr"
+        attr.attribute_name = GRAIN_ATTR
+        nt.links.new(attr.outputs["Vector"], mapping.inputs["Vector"])
+    else:
+        nt.links.new(coord.outputs["Object"], mapping.inputs["Vector"])
+    nt.links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
+    nt.links.new(noise.outputs["Fac"], rng.inputs["Value"])
+    nt.links.new(rng.outputs["Result"], nt.nodes["dfx_mix"].inputs[0])
+
+
+def set_grain(mat, v, seed, frame):
+    """質感の値 (大きさ・かすれ・ざらつきが変わる間隔・不透明度) をノードに書く。"""
+    nodes = mat.node_tree.nodes
+    rng = nodes.get("dfx_grain_range")
+    if rng is None:
+        return
+    f = crayon.frequency(v["grain_size"])
+    mapping = nodes["dfx_grain_map"]
+    mapping.inputs["Scale"].default_value = (f, f, f)
+    # 流す: 紙の目が (dx, dy) 進む = ノイズを読む場所を逆へずらす
+    shift = crayon.shift(seed, frame, v["grain_interval"])
+    dx, dy = crayon.scroll(v["grain_motion"], v["grain_angle"], v["grain_speed"], frame)
+    mapping.inputs["Location"].default_value = (shift[0] - f * dx, shift[1] - f * dy, shift[2])
+    if v["texture"] == crayon.TEXTURE_NONE:
+        lo, hi = -10.0, -9.9   # ノイズより十分低い = いつも不透明度のまま
+    else:
+        lo, hi = crayon.threshold(v["grain_amount"], crayon.BLENDER_STATS)
+    rng.inputs["From Min"].default_value = lo
+    rng.inputs["From Max"].default_value = hi
+    rng.inputs["To Min"].default_value = 0.0
+    rng.inputs["To Max"].default_value = v["opacity"]
+
+
+def is_attached(v):
+    return v.get("grain_motion") == crayon.MOTION_ATTACHED
+
+
+def grain_coords(co, anchors):
+    """「線と一緒」の、頂点ごとのノイズを読む場所 (頂点数, 3)。
+
+    線の根元 (anchors: 線ごとの _frame の座標) からの位置に、線ごとのずれ (奥行き。crayon.line_offset) を足す。
+    線が動いても根元からの位置は変わらないので、紙の目が線に付いて動く。
+    """
+    import numpy as np
+    co = np.asarray(co, dtype=np.float64)
+    anchors = np.asarray(anchors, dtype=np.float64)
+    n = len(anchors)
+    if not n:
+        return np.zeros((0, 3))
+    if co.shape[1] == 2:
+        co = np.concatenate([co, np.zeros((len(co), 1))], axis=1)
+    if anchors.shape[1] == 2:
+        anchors = np.concatenate([anchors, np.zeros((n, 1))], axis=1)
+    rel = co.reshape(n, -1, 3) - anchors[:, None, :]
+    rel[:, :, 2] += np.array([crayon.line_offset(i) for i in range(n)])[:, None]
+    return rel.reshape(-1, 3)
+
+
+def write_grain(obj, coords):
+    """ノイズを読む場所を、頂点の属性 GRAIN_ATTR に書く。"""
+    import numpy as np
+    mesh = obj.data
+    attr = mesh.attributes.get(GRAIN_ATTR) or mesh.attributes.new(GRAIN_ATTR, "FLOAT_VECTOR", "POINT")
+    attr.data.foreach_set("vector", np.asarray(coords, dtype=np.float32).ravel())
+    mesh.update()
+
+
 def write_vertices(obj, co):
     """co: (頂点数, 2 か 3) の numpy 配列 (_frame の座標)。"""
     import numpy as np
@@ -304,6 +396,7 @@ def build(root, v):
 
     count = int(v["count"])
     mat = rt.flat_material(root.name + "_mat", v["color"], v["opacity"], owner=root)
+    add_grain(mat, is_attached(v))
     circle = list(range(8, 8 + CIRCLE_SIDES))
     lines = mesh_object(root, root.name + "_lines", frame, LINE_VERTS,
                         [(0, 1, 2, 3), (4, 5, 6, 7), tuple(circle)], count, mat)
@@ -507,11 +600,15 @@ def update(root, frame):
     mats = lines.data.materials
     if len(mats) and mats[0] is not None:
         rt.set_material(mats[0], v["color"], v["opacity"])
+        set_grain(mats[0], v, v["seed"], frame)
     check_frame(root, camera_of(root), v["distance"])
     center, radius = focus_state(root, frame)
     angles, lens, thick = line_values(lines, frame)
     shapes = line_shapes(v, render_aspect(), center, radius, angles, lens, thick)
-    write_vertices(lines, line_vertices(v, shapes))
+    co = line_vertices(v, shapes)
+    write_vertices(lines, co)
+    if is_attached(v) and len(shapes):   # 線の根元 = 画面の端の位置
+        write_grain(lines, grain_coords(co, [s[0] for s in shapes]))
     update_density_view(root, frame, v["density_show"])
 
 

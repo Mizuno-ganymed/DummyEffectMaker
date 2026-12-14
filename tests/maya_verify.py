@@ -821,7 +821,8 @@ def t12_settings_and_ui():
               tabs == [u"射撃", u"カメラ", u"衝撃波", u"お化けブラー", u"天候", u"爆発", u"布"], str(tabs))
         menus = [a.text() for a in win.menuBar().actions()]
         scene = [a.text() if not a.isSeparator() else "-" for a in win.menus[u"シーン"].actions()]
-        check("UI: 上部のメニュー (シーン / 表示 / 開発)", menus == [u"シーン", u"表示", u"開発"], str(menus))
+        check("UI: 上部のメニュー (シーン / 表示 / 開発 / ヘルプ)",
+              menus == [u"シーン", u"表示", u"開発", u"ヘルプ"], str(menus))
         check("UI: シーン メニューにベイク・書き出し・全削除・環境設定",
               scene == [u"ベイク", u"ベイク (オプション)...", "-", u"書き出し (Unreal 用)",
                         u"書き出し (Unreal 用) (オプション)...", "-",
@@ -847,6 +848,63 @@ def t12_settings_and_ui():
         check("UI: 説明の無いタブには出さない (後から tab_notes.py に足す)",
               set(win.tab_notes) == set(k for k in win.tool_areas if k in __import__(
                   "dummy_effect_maker.tab_notes", fromlist=["x"]).TAB_NOTES), str(list(win.tab_notes)))
+        # 説明書 (図付き) をツールの中から開く。テストではブラウザを開かず、開こうとした URL だけ見る
+        import io
+        from dummy_effect_maker import manual
+        from dummy_effect_maker.ui.qt import QtCore
+        from dummy_effect_maker.ui.param_dialog import ParamDialog
+        from dummy_effect_maker.tools import focus_lines as _mfl, weather as _mwx
+        opened = []
+        orig_launch = manual._launch
+        manual._launch = opened.append
+        try:
+            check("説明書: ファイルがある (開発中は docs/manual.html)", manual.available(), str(manual.path()))
+            check("説明書: メニューバーの右端に「説明書」ボタン",
+                  win.menuBar().cornerWidget(QtCore.Qt.TopRightCorner) is win.manual_button
+                  and manual.LABEL in win.manual_button.text())
+            win.tabs.setCurrentIndex(tabs.index(u"カメラ"))
+            win.manual_button.click()
+            relay = os.path.join(tempfile.gettempdir(), manual.REDIRECT_NAME)
+            text = io.open(relay, encoding="utf-8").read() if os.path.isfile(relay) else u""
+            check("説明書: ボタンで今のタブ (カメラ) の所を開く (中継ページから # 付きの URL へ)",
+                  len(opened) == 1 and opened[0] == manual.file_url(relay)
+                  and manual.file_url(manual.path(), "tab-camera") in text, str(opened))
+            check("説明書: 開いたことをログに出す", u"説明書を開きました" in win.log_view.toPlainText()
+                  and u"#tab-camera" in win.log_view.toPlainText())
+            helps = dict((a.text(), a) for a in win.menus[u"ヘルプ"].actions())
+            del opened[:]
+            helps[u"説明書 (図付き) を開く"].trigger()
+            check("説明書: ヘルプ → 説明書 は最初から開く (説明書そのもの)",
+                  opened == [manual.file_url(manual.path())], str(opened))
+            win.tabs.setCurrentIndex(tabs.index(u"天候"))
+            url = win.open_manual()
+            check("説明書: ヘルプ → 今のタブの説明", url == manual.file_url(manual.path(), "tab-weather"), str(url))
+            dlg = ParamDialog(_mfl.FocusLinesTool())
+            check("説明書: オプションの「説明書」はそのツールの所 (集中線)",
+                  dlg.manual_button.isEnabled() and dlg._on_manual() == manual.file_url(manual.path(), "focus"))
+            dlg2 = ParamDialog(_mwx.RainTool())
+            check("説明書: オプションの「説明書」(雨)", dlg2._on_manual() == manual.file_url(manual.path(), "rain"))
+            for d in (dlg, dlg2):
+                d.deleteLater()
+            # アトリビュートエディタ: 選んだエフェクトの説明の所
+            new_scene()
+            check("説明書: 何も選んでいない時、アトリビュートエディタの「説明書」は押せない",
+                  not win.attribute_editor.manual_button.isEnabled())
+            cmds.select("persp")
+            lines_root = run_tool(_mfl.FocusLinesTool)
+            cmds.select(lines_root)
+            win.attribute_editor.refresh()
+            del opened[:]
+            win.attribute_editor.manual_button.click()
+            text = io.open(relay, encoding="utf-8").read()
+            check("説明書: アトリビュートエディタの「説明書」は選んだエフェクト (集中線) の所",
+                  win.attribute_editor.manual_button.isEnabled() and len(opened) == 1
+                  and win.attribute_editor.manual_anchor() == "focus"
+                  and manual.file_url(manual.path(), "focus") in text, str(opened))
+        finally:
+            manual._launch = orig_launch
+        win.tabs.setCurrentIndex(0)
+
         boxes = [b.title() for b in win.tool_areas[u"射撃"].findChildren(QtWidgets.QGroupBox)]
         buttons = [b.text() for b in win.tool_areas[u"射撃"].findChildren(QtWidgets.QPushButton)]
         check("UI: 射撃 タブはビーム・バルカン砲・エネルギー弾の項目 (ベイク・全削除はメニューへ移動)",
@@ -6852,6 +6910,254 @@ def t60_beam():
           and shows.index(True) == aura.variant_at(16, 2.0, 1) and sum(shows) == 1, str((min(ratios), shows)))
 
 
+def _shade(plug, world_pts):
+    """シェーディングのプラグを、ワールドの点で評価した値 (x 成分) の一覧。"""
+    import maya.OpenMaya as om1
+    import maya.OpenMayaRender as omr1
+    n = len(world_pts)
+    pts, refs = om1.MFloatPointArray(), om1.MFloatPointArray()
+    us, vs, fs = om1.MFloatArray(), om1.MFloatArray(), om1.MFloatArray()
+    nrm, tu, tv = om1.MFloatVectorArray(), om1.MFloatVectorArray(), om1.MFloatVectorArray()
+    for p in world_pts:
+        pts.append(om1.MFloatPoint(*p))
+        refs.append(om1.MFloatPoint(*p))
+        us.append(0.5)
+        vs.append(0.5)
+        fs.append(0.0)
+        nrm.append(om1.MFloatVector(0, 0, 1))
+        tu.append(om1.MFloatVector(1, 0, 0))
+        tv.append(om1.MFloatVector(0, 1, 0))
+    cols, trans = om1.MFloatVectorArray(), om1.MFloatVectorArray()
+    omr1.MRenderUtil.sampleShadingNetwork(plug, n, False, False, om1.MFloatMatrix(), pts, us, vs, nrm, refs,
+                                          tu, tv, fs, cols, trans)
+    return [cols[i].x for i in range(cols.length())]
+
+
+def _frame_points(frame, local_pts):
+    """_frame の座標の点 → ワールドの点。"""
+    from maya.api import OpenMaya as om
+    m = om.MMatrix(cmds.xform(frame, query=True, worldSpace=True, matrix=True))
+    return [tuple(om.MPoint(x, y, 0.0) * m)[:3] for x, y in local_pts]
+
+
+@section
+def t61_crayon_texture():
+    """質感 (クレヨン): 画面に貼ったノイズで不透明度を削る。すぐ反映・紙の目は画面に貼り付く・ベイク後も残る。"""
+    import random
+    from dummy_effect_maker import crayon
+    from dummy_effect_maker.tools import bake, focus_lines as fl, speed_lines as sl
+    new_scene()
+    cam = cmds.ls("persp", long=True)[0]
+    cmds.xform(cam, ws=True, t=(20, 10, 30), ro=(-15, 30, 0))
+    cmds.select(cam)
+    root = run_tool(fl.FocusLinesTool, motion=fl.MOTION_STATIC)
+    frame = cmds.ls(root + "_frame", long=True)[0]
+    place, tex, rng = root + "_grainPlace", root + "_grain", root + "_grainRange"
+    check("質感: 既定は「なし」、ノイズ (solidFractal) と置き場所 (_frame の子・非表示) を作る",
+          cmds.getAttr(root + ".dfx_texture") == 0 and cmds.nodeType(tex) == "solidFractal"
+          and cmds.listRelatives(place, parent=True)[0] == root + "_frame" and not cmds.getAttr(place + ".visibility"))
+    rnd = random.Random(3)
+    local = [(rnd.uniform(-1.5, 1.5), rnd.uniform(-0.8, 0.8)) for _ in range(600)]
+    pts = _frame_points(frame, local)
+    trans = root + "_mat.outTransparency"
+    check("質感 なし: どこも透けない (不透明度 100)", max(_shade(trans, pts)) < 1e-4)
+    setp(root + ".dfx_opacity", 0.6)
+    check("質感 なし: 不透明度はそのまま (60 → 透明度 0.4)",
+          all(abs(t - 0.4) < 1e-4 for t in _shade(trans, pts)))
+    setp(root + ".dfx_opacity", 1.0)
+
+    cmds.setAttr(root + ".dfx_texture", 1)
+    noise = _shade(tex + ".outColor", pts)
+    got = _shade(trans, pts)
+    expect = [1.0 - crayon.mask(n, 0.5, crayon.MAYA_STATS) for n in noise]
+    worst = max(abs(a - b) for a, b in zip(got, expect))
+    check("質感 クレヨン: すぐ反映。透け方は crayon.mask と同じ (ノイズの低い所が透ける)", worst < 1e-3, str(worst))
+    # (ここで測るのはソフトウェアの評価。ビューポートはノイズの散らばりが大きく、もう少し多く透ける)
+    frac = sum(1 for t in got if t > 0.5) / float(len(got))
+    check("かすれ 50 (既定): 1〜4 割くらい透ける", 0.1 < frac < 0.45, str(frac))
+    setp(root + ".dfx_grain_amount", 0.8)
+    frac_hi = sum(1 for t in _shade(trans, pts) if t > 0.5) / float(len(pts))
+    check("かすれ 80: ほとんど透ける (すぐ反映)", frac_hi > 0.55, str(frac_hi))
+    setp(root + ".dfx_grain_amount", 0.5)
+    setp(root + ".dfx_opacity", 0.5)
+    got = _shade(trans, pts)
+    expect = [1.0 - 0.5 * crayon.mask(n, 0.5, crayon.MAYA_STATS) for n in noise]
+    check("不透明度 50 とかすれは掛け合わせ", max(abs(a - b) for a, b in zip(got, expect)) < 1e-3)
+    setp(root + ".dfx_opacity", 1.0)
+
+    # 大きさ: 置き場所の大きさ = 1 / 粒の数
+    for size in (0.2, 0.6):
+        setp(root + ".dfx_grain_size", size)
+        s = cmds.getAttr(place + ".scaleX")
+        check("ざらつきの大きさ %d: 粒は画面の横幅の半分に %.0f 個 (Maya はノイズの粒が大きい分だけ細かくする)"
+              % (size * 100, crayon.frequency(size)),
+              abs(s - 1.0 / (crayon.MAYA_GRAIN_SCALE * crayon.frequency(size))) < 1e-6, str(s))
+    setp(root + ".dfx_grain_size", 0.2)
+
+    # 紙の目は画面に貼り付く: カメラを動かしても、画面の同じ所は同じ透け方
+    before = _shade(trans, pts[:100])
+    cmds.xform(cam, ws=True, t=(-5, 3, 12), ro=(10, -40, 5))
+    after = _shade(trans, _frame_points(frame, local[:100]))
+    # (ノイズは単精度のワールド座標で評価するので、少しだけずれる。かすれの境目の傾きで 0.01 程度)
+    check("紙の目は画面に貼り付く (カメラを動かしても画面の同じ所は同じ)",
+          max(abs(a - b) for a, b in zip(before, after)) < 0.03,
+          str(max(abs(a - b) for a, b in zip(before, after))))
+
+    # ざらつきが変わる間隔: 間隔ごとに紙の目がずれる (Python の crayon.shift と同じ)
+    setp(root + ".dfx_grain_interval", 3)
+    seed = cmds.getAttr(root + ".dfx_seed")
+    f = crayon.frequency(0.2) * crayon.MAYA_GRAIN_SCALE
+    worst = 0.0
+    for t in (1, 2, 3, 7):
+        cmds.currentTime(t)
+        got_t = cmds.getAttr(place + ".translate")[0]
+        exp_t = [c / f for c in crayon.shift(seed, t, 3)]
+        worst = max(worst, max(abs(a - b) for a, b in zip(got_t, exp_t)))
+    cmds.currentTime(1)
+    a1 = cmds.getAttr(place + ".translate", time=1)[0]
+    a2 = cmds.getAttr(place + ".translate", time=2)[0]
+    a3 = cmds.getAttr(place + ".translate", time=3)[0]
+    check("ざらつきが変わる間隔 3: 3 フレームごとに紙の目がずれる (Python の計算と同じ)",
+          worst < 1e-4 and near(a1, a2) and not near(a2, a3), str(worst))
+    setp(root + ".dfx_grain_interval", 0)
+    check("間隔 0: ずれない", near(cmds.getAttr(place + ".translate", time=9)[0], (0, 0, 0)))
+
+    # 紙の目の動き: 流す (置き場所ごと、向きと速さで進む。Python の crayon.scroll と同じ)
+    check("紙の目の動き: 既定は画面に固定 (線はインスタンスのまま。参照オブジェクトは作らない)",
+          cmds.getAttr(root + ".dfx_grain_motion") == 0 and not cmds.objExists(root + "_grainRefs")
+          and len(cmds.listRelatives(cmds.listRelatives(root + "_line_001", shapes=True, fullPath=True)[0],
+                                     allParents=True)) > 1)
+    cmds.setAttr(root + ".dfx_grain_motion", 1)
+    cmds.setAttr(root + ".dfx_grain_angle", 90.0)
+    cmds.setAttr(root + ".dfx_grain_speed", 0.2)
+    worst = 0.0
+    for t in (1, 5, 12):
+        dx, dy = crayon.scroll(crayon.MOTION_SCROLL, 90.0, 0.2, t)
+        got_t = cmds.getAttr(place + ".translate", time=t)[0]
+        worst = max(worst, abs(got_t[0] - dx), abs(got_t[1] - dy), abs(got_t[2]))
+    check("流す: 向き 90・速さ 0.2 → 5 フレームで上へ 1.0 (Python の計算と同じ)",
+          worst < 1e-5 and abs(cmds.getAttr(place + ".translateY", time=5) - 1.0) < 1e-5, str(worst))
+    cmds.setAttr(root + ".dfx_grain_motion", 0)
+    check("画面に固定に戻すと進まない", near(cmds.getAttr(place + ".translate", time=12)[0], (0, 0, 0)))
+
+    # 作り直し (更新) しても質感はそのまま
+    cmds.select(root)
+    run_tool(fl.FocusLinesUpdateTool)
+    check("更新しても質感 (クレヨン) とノイズは残る",
+          cmds.getAttr(root + ".dfx_texture") == 1 and cmds.objExists(root + "_grain")
+          and cmds.listRelatives(root + "_grainPlace", parent=True)[0] == root + "_frame")
+    frame = cmds.ls(root + "_frame", long=True)[0]
+    pts = _frame_points(frame, local)
+    before = _shade(trans, pts)
+
+    # ベイク: ノイズ・かすれのノードは残り、透け方は変わらない
+    cmds.select(root)
+    run_tool(bake.BakeTool)
+    after = _shade(trans, pts)
+    check("ベイク後も質感は残る (透け方が同じ)", cmds.objExists(root + "_grainRange")
+          and cmds.objExists(root + "_grain") and not cmds.objExists(root + "_grainExpr")
+          and max(abs(a - b) for a, b in zip(before, after)) < 1e-3)
+
+    # スピードライン
+    cmds.select(cam)
+    sroot = run_tool(sl.SpeedLinesTool, texture=crayon.TEXTURE_CRAYON, grain_amount=0.5)
+    sframe = cmds.ls(sroot + "_frame", long=True)[0]
+    spts = _frame_points(sframe, local)
+    noise = _shade(sroot + "_grain.outColor", spts)
+    got = _shade(sroot + "_mat.outTransparency", spts)
+    expect = [1.0 - crayon.mask(n, 0.5, crayon.MAYA_STATS) for n in noise]
+    check("スピードライン: 質感 クレヨン (作成時に選ぶ。透け方は crayon.mask と同じ)",
+          cmds.getAttr(sroot + ".dfx_texture") == 1 and max(abs(a - b) for a, b in zip(got, expect)) < 1e-3)
+    cmds.setAttr(sroot + ".dfx_texture", 0)
+    check("スピードライン: なしに戻すと透けない", max(_shade(sroot + "_mat.outTransparency", spts)) < 1e-4)
+
+    # ---- 線と一緒: 線ごとに別のメッシュ + テクスチャ参照オブジェクト (ノイズは参照の頂点の位置で読まれる)
+    new_scene()
+    cam = cmds.ls("persp", long=True)[0]
+    cmds.select(cam)
+    root = run_tool(fl.FocusLinesTool, count=12, motion=fl.MOTION_GROW, grow_frames=6,
+                    tip_shape=fl.TIP_ROUND, texture=crayon.TEXTURE_CRAYON)
+    check("線と一緒にする前: 線はインスタンス", not cmds.objExists(root + "_grainRefs"))
+    cmds.setAttr(root + ".dfx_grain_motion", 2)
+    cmds.select(root)
+    run_tool(fl.FocusLinesUpdateTool)
+
+    def shape_of(node):
+        return cmds.listRelatives(node, shapes=True, fullPath=True)[0]
+
+    names = ["%s_%s_%03d" % (root, part, i + 1) for i in range(12) for part in ("line", "tail", "tip")]
+    refs_ok = all(cmds.listConnections(shape_of(n) + ".referenceObject", source=True, shapes=True)
+                  == [n + "RefShape"] for n in names)
+    own_mesh = all(len(cmds.listRelatives(shape_of(n), allParents=True)) == 1 for n in names)
+    hidden = (cmds.listRelatives(root + "_grainRefs", parent=True)[0] == root + "_frame"
+              and not cmds.getAttr(root + "_grainRefs.visibility"))
+    check("線と一緒 (更新で切り替え): 線ごとに別のメッシュ・それぞれに参照オブジェクト (隠した _grainRefs の中)",
+          refs_ok and own_mesh and hidden, str((refs_ok, own_mesh, hidden)))
+    # 形は元メッシュと同じ (丸い先端の太さのエクスプレッションもそのまま効く)
+    setp(root + ".dfx_tip_width", 0.7)
+    src_pts = cmds.xform(root + "_lineSrc.vtx[*]", query=True, objectSpace=True, translation=True)
+    line_pts = cmds.xform(root + "_line_003.vtx[*]", query=True, objectSpace=True, translation=True)
+    ref_pts = cmds.xform(root + "_line_003Ref.vtx[*]", query=True, objectSpace=True, translation=True)
+    check("線と参照の形は元メッシュと同じ (先端の太さ 70 が全部に効く)",
+          near(src_pts, line_pts) and near(src_pts, ref_pts) and abs(abs(src_pts[4]) - 0.7) < 1e-6,
+          str(src_pts[:6]))
+    worst_rs = worst_t = moved = 0.0
+    for t in (2, 5, 9, 14):
+        cmds.currentTime(t)
+        for i in range(12):
+            base = "%s_%%s_%03d" % (root, i + 1)
+            lt = cmds.getAttr(base % "line" + ".translate")[0]
+            for part in ("line", "tail", "tip"):
+                n = base % part
+                for a in ("rotateZ", "scaleX", "scaleY"):
+                    if part == "tip" and a == "rotateZ":
+                        continue
+                    worst_rs = max(worst_rs, abs(cmds.getAttr(n + "." + a) - cmds.getAttr(n + "Ref." + a)))
+                # 参照の位置 = 線の根元 (画面の端) を原点に、線ごとの奥行きのずれ。丸い先端だけ根元から見た位置
+                nt = cmds.getAttr(n + ".translate")[0]
+                rt_ = cmds.getAttr(n + "Ref.translate")[0]
+                worst_t = max(worst_t, abs(rt_[0] - (nt[0] - lt[0])), abs(rt_[1] - (nt[1] - lt[1])),
+                              abs(rt_[2] - crayon.line_offset(i)))
+    a2 = cmds.getAttr(root + "_line_001.translate", time=2)[0]
+    a14 = cmds.getAttr(root + "_line_001.translate", time=14)[0]
+    moved = dist(a2, a14)
+    cmds.currentTime(1)
+    check("線と一緒: 参照は線と同じ向き・大きさ、位置は根元を原点に固定 (線が移っても模様は線に付いたまま)",
+          worst_rs < 1e-6 and worst_t < 1e-6 and moved > 0.05, str((worst_rs, worst_t, moved)))
+
+    # ベイク: 参照オブジェクトも線と同じ大きさのキーになり、つながりは残る
+    cmds.select(root)
+    run_tool(bake.BakeTool)
+    cmds.currentTime(5)
+    same = max(abs(cmds.getAttr("%s_line_%03d.scaleX" % (root, i + 1))
+                   - cmds.getAttr("%s_line_%03dRef.scaleX" % (root, i + 1))) for i in range(12))
+    check("線と一緒: ベイク後も参照オブジェクトはつながったまま、線と同じ大きさ",
+          refs_ok and all(cmds.listConnections(shape_of(n) + ".referenceObject", source=True) for n in names)
+          and same < 1e-5 and cmds.keyframe("%s_line_001Ref" % root, attribute="scaleX", query=True,
+                                            keyframeCount=True) > 0, str(same))
+    cmds.currentTime(1)
+
+    # スピードライン: 線は流れるが、参照は動かない (大きさだけ線と同じ)
+    new_scene()
+    cam = cmds.ls("persp", long=True)[0]
+    cmds.select(cam)
+    sroot = run_tool(sl.SpeedLinesTool, count=6, texture=crayon.TEXTURE_CRAYON, grain_motion=crayon.MOTION_ATTACHED)
+    ok = True
+    for i in range(6):
+        line = "%s_line_%03d" % (sroot, i + 1)
+        ref = line + "Ref"
+        ok = ok and cmds.listConnections(shape_of(line) + ".referenceObject", source=True, shapes=True) == [ref + "Shape"]
+        ok = ok and cmds.listRelatives(cmds.listRelatives(ref, parent=True)[0], parent=True)[0] == sroot + "_flow"
+        for t in (3, 4):
+            ok = ok and near((cmds.getAttr(line + ".scaleX", time=t), cmds.getAttr(line + ".scaleY", time=t), 0),
+                             (cmds.getAttr(ref + ".scaleX", time=t), cmds.getAttr(ref + ".scaleY", time=t), 0))
+            ok = ok and near(cmds.getAttr(ref + ".translate", time=t)[0], (0, 0, crayon.line_offset(i)))
+    flows = abs(cmds.getAttr(sroot + "_line_001.translateX", time=4)
+                - cmds.getAttr(sroot + "_line_001.translateX", time=3)) > 1e-3
+    check("スピードライン 線と一緒: 線は流れ、参照は動かない (大きさは線と同じ。線の面 _flow の中)", ok and flows,
+          str((ok, flows)))
+
+
 SECTIONS = (t01_registry, t02_create_everything, t03_undo_redo, t04_options, t05_errors,
            t06_save_and_cleanup, t07_long_travel_visibility, t08_adjust,
            t09_stretch_and_migration, t10_presets, t11_bake, t12_settings_and_ui,
@@ -6869,7 +7175,8 @@ SECTIONS = (t01_registry, t02_create_everything, t03_undo_redo, t04_options, t05
            t42_motion_matches_maya, t43_nuke, t44_lightning, t45_attribute_editor, t46_explosion_single,
            t47_discharge, t48_wisp, t49_cloth, t50_tunnel_lines, t51_electric, t52_presets_all_types, t53_leaves,
            t54_foot_dust, t55_composition_guide, t56_percent_params,
-           t57_delete_selected, t58_shake_weight, t59_preset_keys, t60_beam)
+           t57_delete_selected, t58_shake_weight, t59_preset_keys, t60_beam,
+           t61_crayon_texture)
 for fn in SECTIONS:
     if not ONLY or any(fn.__name__.startswith(o) for o in ONLY):
         fn()

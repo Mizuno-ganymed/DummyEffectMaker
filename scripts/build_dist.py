@@ -9,13 +9,16 @@
             install.mel          ← Maya のビューポートにドラッグ＆ドロップして入れる
             dfx_install.py       ← install.mel が呼ぶインストール本体
             dummy_effect_maker/  ← ツール (Blender 用のコードは除く)
+                manual.html      ← 同じ説明書 (ランチャーの「説明書」ボタンが開く)
             INSTALL.txt          ← 入れ方
-            README.md            ← 使い方
+            manual.html          ← 図付きの使い方 (ブラウザで開く。docs/manual.html)
+            README.md            ← 使い方 (全部)
     DummyEffectMaker_blender_<版>.zip  (Blender の「ディスクからインストール」でそのまま入れる)
         dummy_effect_maker_addon/
             __init__.py          ← アドオン (bl_info。scripts/dist/blender_addon_init.py)
-            dummy_effect_maker/  ← ツール (全部)
+            dummy_effect_maker/  ← ツール (全部。manual.html も。サイドバーの「説明書」ボタンが開く)
             INSTALL.txt
+            manual.html
 
 版は dummy_effect_maker.__version__。テスト・__pycache__ は入れない。
 """
@@ -29,6 +32,7 @@ import zipfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIST_SRC = os.path.join(REPO, "scripts", "dist")
+MANUAL = os.path.join(REPO, "docs", "manual.html")
 PACKAGE = "dummy_effect_maker"
 ADDON = "dummy_effect_maker_addon"
 SKIP_DIRS = ("__pycache__",)
@@ -72,6 +76,8 @@ def build_maya(out_dir, ver):
         z.write(os.path.join(DIST_SRC, "dfx_install.py"), top + "/dfx_install.py")
         z.writestr(top + "/INSTALL.txt", _text(os.path.join(DIST_SRC, "INSTALL_maya.txt"), ver))
         z.write(os.path.join(REPO, "README.md"), top + "/README.md")
+        z.write(MANUAL, top + "/manual.html")
+        z.write(MANUAL, "%s/%s/manual.html" % (top, PACKAGE))   # ツールの「説明書」ボタンが開く分
     return path
 
 
@@ -85,6 +91,8 @@ def build_blender(out_dir, ver):
         for src, arc in package_files(skip_blender=False):
             z.write(src, "%s/%s/%s" % (ADDON, PACKAGE, arc))
         z.writestr(ADDON + "/INSTALL.txt", _text(os.path.join(DIST_SRC, "INSTALL_blender.txt"), ver))
+        z.write(MANUAL, ADDON + "/manual.html")
+        z.write(MANUAL, "%s/%s/manual.html" % (ADDON, PACKAGE))
     return path
 
 

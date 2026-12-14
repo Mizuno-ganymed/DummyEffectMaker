@@ -18,7 +18,8 @@ BAKE_ATTRS = ("translateX", "translateY", "translateZ",
               "rotateX", "rotateY", "rotateZ",
               "scaleX", "scaleY", "scaleZ", "visibility")
 # トランスフォーム以外で、エクスプレッションが動かしていればベイクするノードの種類
-EXPRESSION_BAKE_NODE_TYPES = ("surfaceShader", "lattice", "file", "place2dTexture", "ramp")
+EXPRESSION_BAKE_NODE_TYPES = ("surfaceShader", "lattice", "file", "place2dTexture", "ramp",
+                              "setRange")   # setRange: 集中線・スピードラインの質感 (かすれ)
 # ベイク後に不要になる (動きを作っていた) ノードの種類
 RIG_NODE_TYPES = ("motionPath", "condition", "multiplyDivide", "plusMinusAverage",
                   "decomposeMatrix", "polySphere", "parentConstraint",

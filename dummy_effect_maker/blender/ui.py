@@ -5,11 +5,13 @@
     - Maya 版のランチャーと同じく、タブ → グループごとにボタンを並べる
     - ボタン: 今のオプションの値ですぐ実行。歯車: オプションのダイアログを開いて実行
     - 「選択したエフェクト」: 選んだエフェクトのパラメータ (すぐ反映 / 「(更新)」は更新で反映)
+    - 「説明書」: 図付きの説明書 (manual.html) をブラウザで開く (タブ・オプション・選んだエフェクトの説明の所へ)
 """
 from __future__ import absolute_import
 
 import bpy
 
+from .. import manual
 from ..core import ToolContext, ToolError, execute, registry
 from ..core import host as host_mod
 from . import runtime as rt
@@ -119,6 +121,7 @@ def _make_operator(tool):
                 layout.label(text=line)
         for p in tool.params:
             layout.prop(self, p.name)
+        manual_button(layout, manual.anchor_for_tool(tool))
 
     cls = type("DFX_OT_" + idname.split(".", 1)[1], (bpy.types.Operator,), {
         "bl_idname": idname, "bl_label": tool.label,
@@ -134,6 +137,7 @@ def _make_tab_panel(index, tab, tools):
     from .. import tab_notes
 
     def draw(self, context):
+        manual_button(self.layout, manual.anchor_for_tab(tab), text=manual.LABEL + u" (このタブ)")
         text = tab_notes.note(tab)
         if text:   # タブの説明 (Maya のランチャーと同じ。最初のグループの上)
             col = self.layout.column(align=True)
@@ -155,6 +159,30 @@ def _make_tab_panel(index, tab, tools):
         "bl_label": tab, "bl_space_type": "VIEW_3D", "bl_region_type": "UI",
         "bl_category": CATEGORY, "bl_options": {"DEFAULT_CLOSED"} if index else set(),
         "draw": draw})
+
+
+class DFX_OT_open_manual(bpy.types.Operator):
+    """図付きの説明書をブラウザで開く"""
+    bl_idname = "dfx.open_manual"
+    bl_label = manual.LABEL
+    bl_description = manual.TOOLTIP
+    bl_options = {"REGISTER"}
+    anchor: bpy.props.StringProperty(options={"HIDDEN", "SKIP_SAVE"})   # 説明書の中の場所 (空なら最初から)
+
+    def execute(self, context):
+        url = manual.open_manual(self.anchor)
+        if url is None:
+            self.report({"ERROR"}, manual.MISSING)
+            return {"CANCELLED"}
+        self.report({"INFO"}, u"説明書を開きました: %s" % url)
+        return {"FINISHED"}
+
+
+def manual_button(layout, anchor, text=manual.LABEL):
+    """説明書を開くボタン (anchor の所を開く)。"""
+    op = layout.operator(DFX_OT_open_manual.bl_idname, text=text, icon="HELP")
+    op.anchor = anchor
+    return op
 
 
 class DFX_OT_set_choice(bpy.types.Operator):
@@ -204,6 +232,7 @@ class DFX_PT_selected(bpy.types.Panel):
         head = self.layout.row()
         head.label(text=u"%s  (%s)" % (root.name, spec.label))
         delete = operator_for("DeleteSelectedEffectsTool")
+        manual_button(head, manual.anchor_for_label(spec.label), text="")
         if delete:
             head.operator(delete, text=u"削除", icon="TRASH")
         col = self.layout.column()
@@ -227,6 +256,7 @@ def register():
     _TOOLS[:] = tools
     classes = [_make_operator(t) for t in tools]
     classes.append(DFX_OT_set_choice)
+    classes.append(DFX_OT_open_manual)
     for i, (tab, tab_tools) in enumerate(registry.group_by_tab(tools)):
         classes.append(_make_tab_panel(i, tab, tab_tools))
     classes.append(DFX_PT_selected)

@@ -2,6 +2,7 @@
 """Param 定義からオプションダイアログを自動生成する。"""
 from __future__ import absolute_import
 
+from .. import manual
 from .qt import QtCore, QtGui, QtWidgets
 
 
@@ -199,6 +200,7 @@ class ParamDialog(QtWidgets.QDialog):
     """ツールのオプション設定ダイアログ。
 
     「適用」でツールに値を保存して実行、「保存」で保存のみ。
+    「説明書」で、このツールの説明 (図付き) をブラウザで開く。
     """
 
     APPLY = 2
@@ -232,9 +234,14 @@ class ParamDialog(QtWidgets.QDialog):
         save_btn.clicked.connect(self._on_save)
         reset_btn.clicked.connect(self._on_reset)
         close_btn.clicked.connect(self.reject)
+        self.manual_button = QtWidgets.QPushButton(u"？ " + manual.LABEL)
+        self.manual_button.setToolTip(manual.TOOLTIP + u"\nこのツールの説明の所が開きます。")
+        self.manual_button.setAutoDefault(False)
+        self.manual_button.setEnabled(manual.available())
+        self.manual_button.clicked.connect(self._on_manual)
 
         buttons = QtWidgets.QHBoxLayout()
-        for b in (apply_btn, save_btn, reset_btn, close_btn):
+        for b in (apply_btn, save_btn, reset_btn, close_btn, self.manual_button):
             buttons.addWidget(b)
 
         layout = QtWidgets.QVBoxLayout(self)
@@ -258,6 +265,9 @@ class ParamDialog(QtWidgets.QDialog):
     def _on_save(self):
         self._store()
         self.accept()
+
+    def _on_manual(self):
+        return manual.open_manual(manual.anchor_for_tool(self.tool))
 
     def _on_reset(self):
         defaults = self.tool.default_values()

@@ -4,7 +4,7 @@ from __future__ import absolute_import
 
 import traceback
 
-from .. import tab_notes
+from .. import manual, tab_notes
 from ..core import ToolContext, ToolError, execute
 from ..core import registry
 from .attribute_editor import AttributeEditor
@@ -51,7 +51,8 @@ class MainWindow(QtWidgets.QMainWindow):
         # 右側: 専用のアトリビュートエディタ (Maya の中だけ。選んだエフェクトのパラメータ)
         self.attribute_editor = AttributeEditor(self._attribute_backend(), run_update=self.run_update_for,
                                                 run_preset=self.run_preset_for,
-                                                run_delete=self.run_delete_selected, parent=self)
+                                                run_delete=self.run_delete_selected,
+                                                open_manual=self.open_manual, parent=self)
         self.side_splitter = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
         self.side_splitter.addWidget(splitter)
         self.side_splitter.addWidget(self.attribute_editor)
@@ -88,6 +89,26 @@ class MainWindow(QtWidgets.QMainWindow):
         dev_menu = self._menu(u"開発")
         dev_menu.addAction(u"ツールを再読み込み", self._on_reload)
         dev_menu.addAction(u"ログをクリア", lambda: self.log_view.clear())
+        help_menu = self._menu(u"ヘルプ")
+        help_menu.addAction(u"説明書 (図付き) を開く", lambda: self.open_manual(""))
+        help_menu.addAction(u"今のタブの説明を開く", lambda: self.open_manual())
+
+    def _build_manual_button(self):
+        """メニューバーの右端の「説明書」ボタン (今開いているタブの説明の所を開く)。"""
+        self.manual_button = QtWidgets.QPushButton(u"？ " + manual.LABEL)
+        self.manual_button.setObjectName("dfxManualButton")
+        self.manual_button.setToolTip(manual.TOOLTIP + u"\n今開いているタブの説明の所が開きます "
+                                      u"(最初から読む時は、上の「ヘルプ」メニュー)。")
+        self.manual_button.clicked.connect(lambda: self.open_manual())
+        self.menuBar().setCornerWidget(self.manual_button, QtCore.Qt.TopRightCorner)
+
+    def open_manual(self, anchor=None):
+        """説明書をブラウザで開く。anchor を省くと今のタブの所、"" で最初から。開いた URL を返す。"""
+        if anchor is None:
+            anchor = manual.anchor_for_tab(self.tabs.tabText(self.tabs.currentIndex()))
+        url = manual.open_manual(anchor)
+        self.log(u"説明書を開きました: %s" % url if url else u"  ✖ " + manual.MISSING)
+        return url
 
     def _menu(self, name):
         if name not in self.menus:
@@ -113,6 +134,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def populate(self):
         self.tools = registry.discover(TOOLS_PACKAGE, on_error=self._on_load_error)
         self._build_menus()
+        self._build_manual_button()
         for tab, tab_tools in registry.group_by_tab(self.tools):
             area = QtWidgets.QWidget()
             layout = QtWidgets.QVBoxLayout(area)

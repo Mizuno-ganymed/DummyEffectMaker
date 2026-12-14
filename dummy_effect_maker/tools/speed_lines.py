@@ -58,8 +58,8 @@ MAX_RAY = 30.0
 
 CREATE_PARAMS = ("band_width", "band_height")
 LIVE_PARAMS = ("speed", "length", "length_random", "width_start", "width_mid", "width_end", "reach",
-               "color", "opacity", "distance")
-REBUILD_PARAMS = ("count", "speed_random", "thickness_random", "seed")
+               "color", "opacity") + fl.crayon.LIVE_NAMES + ("distance",)
+REBUILD_PARAMS = ("count", "speed_random", "thickness_random", "seed") + fl.crayon.REBUILD_NAMES
 
 
 # ---------------------------------------------------------------- 純粋な計算
@@ -190,6 +190,7 @@ class SpeedLinesTool(BaseTool):
               decimals=4, tooltip=u"線の先頭の端 (進んでいく側) の太さ"),
         Param("color", u"色", (1.0, 1.0, 1.0), kind="color"),
         Param("opacity", u"不透明度", 1.0, minimum=0.0, maximum=1.0, step=0.1),
+    ] + fl.crayon.params() + [
         Param("distance", u"カメラからの距離", 1.0, minimum=0.001, step=0.5,
               tooltip=u"線を置く位置。物体より手前になるよう小さめに\n"
                       u"(ただしカメラのニアクリップより大きく)"),
@@ -368,15 +369,23 @@ def build_effect(cmds, mu, root, v, camera, band=None, band_size=(0.5, 0.2)):
     src_shape = _short(cmds.listRelatives(src, shapes=True, fullPath=True)[0])
     owned.append(cmds.expression(name=prefix + "_lineWidth", alwaysEvaluate=True,
                                  unitConversion="all", string=_width_expression(prefix, src_shape)))
-    sg = fl.build_material(cmds, mu, prefix, attr, v, owned)
+    sg = fl.build_material(cmds, mu, prefix, attr, v, owned, frame=frame)
     cmds.sets(src, edit=True, forceElement=sg)
 
     # --- 線
     lines = []
+    attached = fl.is_attached(v)
+    ref_grp = fl.grain_refs_group(cmds, flow, prefix, owned) if attached else None
     for i, (phase, speed_f, thick) in enumerate(
             line_seeds(v["count"], v["seed"], v["speed_random"], v["thickness_random"])):
-        line = cmds.instance(src, name="%s_line_%03d" % (prefix, i + 1))[0]
-        line = cmds.ls(cmds.parent(line, flow, relative=True)[0], long=True)[0]
+        if attached:
+            # 線と一緒: 線ごとに別のメッシュ + テクスチャ参照オブジェクト (大きさだけ線と同じ。位置は動かさない)
+            line, ref = fl.grain_copy(cmds, src, "%s_line_%03d" % (prefix, i + 1), flow, ref_grp, i)
+            for a in ("scaleX", "scaleY"):
+                cmds.connectAttr("%s.%s" % (line, a), "%s.%s" % (ref, a))
+        else:
+            line = cmds.instance(src, name="%s_line_%03d" % (prefix, i + 1))[0]
+            line = cmds.ls(cmds.parent(line, flow, relative=True)[0], long=True)[0]
         for name, value in ((LINE_INDEX_ATTR, float(i)), (LINE_PHASE_ATTR, phase),
                             (LINE_SPEED_ATTR, speed_f), (LINE_THICK_ATTR, thick)):
             cmds.addAttr(line, longName=name, attributeType="double", defaultValue=value)

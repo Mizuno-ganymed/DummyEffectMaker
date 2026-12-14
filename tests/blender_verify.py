@@ -98,6 +98,28 @@ def b01_register():
     check("登録: ホストは blender", __import__("dummy_effect_maker.core.host", fromlist=["x"]).detect().name == "blender")
     ops = [ui.operator_idname(t) for t in ui._TOOLS]
     check("登録: オペレーターができる", all(hasattr(getattr(bpy.ops, o.split(".")[0]), o.split(".")[1]) for o in ops))
+    # 説明書 (図付き) をサイドバーから開く。テストではブラウザを開かず、開こうとした URL だけ見る
+    import io
+    import re
+    from dummy_effect_maker import manual
+    ids = set(re.findall(r'id="([^"]+)"', io.open(manual.path(), encoding="utf-8").read()))
+    missing = [t.label for t in ui._TOOLS if manual.anchor_for_tool(t) not in ids]
+    no_tab = sorted(set(t.tab for t in ui._TOOLS if not t.hidden and not manual.anchor_for_tab(t.tab)))
+    check("説明書: 全部のツール・タブに、説明書の中の場所がある", not missing and not no_tab, str((missing, no_tab)))
+    opened = []
+    orig_launch = manual._launch
+    manual._launch = opened.append
+    try:
+        res = bpy.ops.dfx.open_manual(anchor="")
+        check("説明書: オペレーターで最初から開く", res == {"FINISHED"} and opened == [manual.file_url(manual.path())],
+              str(opened))
+        res = bpy.ops.dfx.open_manual(anchor="focus")
+        relay = os.path.join(tempfile.gettempdir(), manual.REDIRECT_NAME)
+        check("説明書: 場所を指定して開く (中継ページから # 付きの URL へ)",
+              res == {"FINISHED"} and opened[-1] == manual.file_url(relay)
+              and manual.file_url(manual.path(), "focus") in io.open(relay, encoding="utf-8").read(), str(opened))
+    finally:
+        manual._launch = orig_launch
 
 
 @section
