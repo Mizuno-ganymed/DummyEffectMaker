@@ -19,6 +19,10 @@ TARGET_ALL = u"シーン内のすべてのエフェクト"
 RANGE_TIMELINE = u"タイムスライダーの範囲"
 RANGE_CUSTOM = u"指定した範囲"
 FILE_FILTER = u"ショット (*.json)"
+MODELS_TIP = (u"ダミーの形と動き (Alembic)・色・テクスチャも書き出します (<名前>_models フォルダ)。\n"
+              u"同じフォルダにできる import_to_unreal.py を、Unreal Engine の「ツール → Python スクリプトを実行」で選ぶと、\n"
+              u"ダミーの見た目のまま、レベルシーケンスまで読み込みます。\n"
+              u"OFF にすると、今までどおり JSON (タイミング・配置・パラメータ) だけ書き出します。")
 
 
 class ExportShotTool(BaseTool):
@@ -35,6 +39,7 @@ class ExportShotTool(BaseTool):
               choices=[RANGE_TIMELINE, RANGE_CUSTOM]),
         Param("start_frame", u"開始フレーム", 1.0, decimals=2, tooltip=u"「指定した範囲」の時のみ"),
         Param("end_frame", u"終了フレーム", 120.0, decimals=2, tooltip=u"「指定した範囲」の時のみ"),
+        Param("models", u"モデルも書き出す", True, tooltip=MODELS_TIP),
     ]
 
     def run(self, ctx, **v):
@@ -63,9 +68,19 @@ class ExportShotTool(BaseTool):
         if not path.lower().endswith(".json"):
             path += ".json"
         shot = build_shot(cmds, mu, roots, start, end)
+        if v.get("models", True):
+            from . import export_models
+            models, by_root = export_models.export_models(cmds, roots, frame_list(start, end), path, ctx.log)
+            shot["models"] = models
+            for root, effect in zip(roots, shot["effects"]):
+                if root in by_root:
+                    effect["model"] = by_root[root]
         xc.write_shot(path, shot)
         ctx.log(u"  %d 個のエフェクト、カメラ %d 台 (フレーム %s 〜 %s) を書き出しました: %s"
                 % (len(shot["effects"]), len(shot["cameras"]), start, end, path))
+        if "models" in shot:
+            ctx.log(u"  モデル付き: Unreal Engine の「ツール → Python スクリプトを実行」で、同じフォルダの %s を選ぶと、"
+                    u"レベルシーケンスまで読み込みます" % shot["models"]["importer"])
         return path
 
 

@@ -50,6 +50,18 @@
   - Blender: カスタムプロパティを 0〜100 で持ち、`rt.read_params` / `rt.prop_at` が 0〜1 に直す (`dfx_percent` に名前の一覧。
     無いルートは古い版で 0〜1 のまま)
 - パラメータの保存・読み込みは全部の種類で共通 (`tools/preset.py`。アトリビュートエディタの「保存」「読み込み」から)
+- **Unreal Engine への持ち出し** (シーン → 書き出し (Unreal 用)。形式は docs/exchange_format.md):
+  - `tools/export_shot.py` … ショットの JSON (タイミング・配置・パラメータ)。「モデルも書き出す」が ON なら `tools/export_models.py` も呼ぶ
+  - `tools/export_models.py` … エフェクトごとの Alembic (形と動き。ワールド空間・表示/非表示込み) と、マテリアルの説明
+    (色・不透明度・テクスチャ・アニメ調の 2 色) を JSON の `effects[].model` に。Maya 版だけ
+  - `unreal/import_shot.py` … Unreal Engine の中で動く読み込みスクリプト。**単独で動く** (`dummy_effect_maker` を import しない。
+    単体テストがソースを見て確かめる)。書き出しのたびに、書き出し先へ `import_to_unreal.py` としてコピーする。
+    `unreal` が無くても読み込めて、計算の関数 (空間の変換・枠の名前 → マテリアルなど) は単体テストで確かめる
+  - マテリアルの見分けは、Alembic のフェースセットの名前 (= シェーディンググループの名前 → Unreal のマテリアルの枠の名前)。
+    書き出す間だけ面を 2 組に分ける仕組み (`export_models._export_with_temporary_changes`。下の「つまずいた所」)
+  - JSON に項目を足す時は、読み込みスクリプトが「知らない項目は無視、無い項目は既定」で動くようにする (形式の番号は 1 のまま)。
+    親マテリアル (`M_DummyEffect` / `M_DummyEffectOpaque`) は、すでにあれば作り直さない。パラメータを足したら、
+    古い親マテリアルを持つプロジェクトでは効かないので、説明書に「親マテリアルを消して読み込み直す」と書く
 
 ### 新しいエフェクトを足す時に触る所
 
@@ -123,6 +135,7 @@
 | Blender 版 (集中線・スピードライン) | 上の `blender_verify.py` を `blender_verify_lines.py` に | 約 1 分 |
 | 配布物 (Maya) | `mayapy tests/verify_dist.py maya` (zip を作って一時フォルダに入れて動かす。2 つのツールとも) | 約 30 秒 |
 | 配布物 (Blender) | `blender -b --factory-startup --python tests/verify_dist.py -- blender` | 約 30 秒 |
+| Unreal Engine への持ち出し | `python tests/unreal_verify.py` (mayapy で書き出し → Unreal Engine を画面なしで起動して読み込み。Unreal が無ければ SKIP) | 約 5 分 |
 | 構図ガイド (Maya) | `PYTHONIOENCODING=utf-8 mayapy tests/composition_guide_maya_verify.py` (後ろに `c08 c11` などで一部だけ) | 約 1 分 |
 | 構図ガイド (Blender) | `blender -b --factory-startup --python tests/composition_guide_blender_verify.py` | 約 10 秒 |
 
@@ -149,4 +162,26 @@
 - **インスタンスごとにマテリアルを変えると Arnold で表示されない**。色を変えるなら、色ごとに別のメッシュ (元) を作る
 - 透明度は `outTransparency`。surfaceShader の色に不透明度を掛けない (`wx.flat_shader` の説明)
 - transform の `boundingBoxMin/Max` は**親の空間** (シェイプのものはローカル)
+- **`exactWorldBoundingBox` は、回転した物だと大きめに出る** (ローカルの箱を回した箱)。ほかのソフトと大きさを比べる時は、
+  頂点のワールド位置 (`xform -q -ws -t <メッシュ>.vtx[*]`) から測る (Unreal Engine と比べて 1 割ずれて見えたが、頂点で測ると 0.005 センチ以内)。
+  Unreal Engine のジオメトリ キャッシュの大きさは「今のフレームと次のフレームを合わせた箱」
 - Blender のテストは `--factory-startup` の空のシーンで動かす。描画の確認は `tests/` 外の一時フォルダに出す
+- **AbcExport の `-writeFaceSets` は、「オブジェクト全体」へのシェーディンググループの割り当てを書かない**。全部の面をフェースごとに
+  割り当て直しても、Maya が「オブジェクト全体」に戻すので同じ。最後の面だけ別のグループ (同じシェーダー) に移して 2 組に分けると書かれる。
+  **インスタンスは、パスごとに分けないと、そのパスにしか書かれない** (ファイルの中に名前があるかだけ見て「足りる」と早合点した)。
+  パスごとの `sets -forceElement` は数に対して 2 乗で遅くなる (100 個 1.5 秒、200 個 5 秒、800 個で分単位) → 一番多いグループは
+  分けずに「既定のマテリアル」として伝える (`export_models.plan_split`)
+- **Alembic (Maya の書き出しも、Unreal Engine の読み込みも) は、日本語の入ったパスを開けない** → 英数字だけの一時フォルダを通す
+- **Unreal Engine の Alembic の読み込み**: 5 角形以上の面があるとメッシュごと読まない (書き出す間だけ三角形に分ける)。
+  「トラックを 1 つにまとめる」(flatten) だと、マテリアルの枠はフェースセットの名前ごと (無いメッシュは `NoFaceSetName`)。
+  まとめないと、メッシュごとに枠ができて (雨 800 個 = 枠 800 個)、見えているフレームしか入らず、短いキャッシュが繰り返される
+- **ジオメトリ キャッシュは、長さちょうどの時刻で頭に戻る** → 最後のフレームの次まで書き出す (`models.frames`)
+- **Unreal Engine の Python でマテリアルの枠を入れた後は、必ず保存する** (`cache.modify()` しても「変更あり」にならず、
+  エディタを開き直すと既定のマテリアルに戻った)。マテリアル インスタンスを使い回す時は、前の値を消してから入れる
+- **Unreal Engine を画面なしで動かす**: `UnrealEditor-Cmd.exe <uproject> -ExecutePythonScript=<py> -unattended -nosplash -nopause
+  -RenderOffscreen -stdout` (スクリプトが終わるとエディタも終わる。描画はできない)。描画まで確かめる時は、プロジェクトの
+  `Content/Python/init_unreal.py` からスクリプトを呼び、`register_slate_post_tick_callback` で数ティック待ってから
+  シーンキャプチャで撮って `quit_editor` する (`-ExecCmds="py ..."` は終わらなかった)。キャプチャは自動露出を切る
+  (暗い画面だと白く飛ぶ)。一時フォルダのプロジェクトを使い、ユーザーのプロジェクトには触らない
+- **Maya の `Render -r hw2` では、samplerInfo.facingRatio のランプ (アニメ調の 2 色) が、カメラに関係ない向きで塗り分けられる**。
+  Unreal 側 (正面は色・ふちは影の色) と見比べる時に、違って見えても仕組みの違いではない

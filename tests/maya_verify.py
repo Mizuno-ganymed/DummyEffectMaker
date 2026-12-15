@@ -11,6 +11,7 @@ mayapy は Maya のインストール先の bin にある (例: C:/Program Files
 """
 import math
 import os
+import shutil
 import sys
 import tempfile
 import traceback
@@ -7095,6 +7096,177 @@ def t61_crayon_texture():
           str((ok, flows)))
 
 
+@section
+def t62_export_models():
+    """書き出し (Unreal 用) の「モデルも書き出す」: Alembic・マテリアル・読み込みスクリプト。シーンは変えない。"""
+    from dummy_effect_maker.core import exchange as xc
+    from dummy_effect_maker.tools import (export_models as em, export_shot as es, nuke, weather,
+                                          weather_layers as wl)
+    cam = _weather_scene(frames=(1, 12))
+    cmds.select(cam)
+    rain = run_tool(weather.RainTool, count=12)
+    cmds.select(cam)
+    fog = run_tool(wl.FogTool)
+    cmds.select(cam)
+    ground = run_tool(wl.GroundFogTool)
+    cmds.select(clear=True)
+    boom = run_tool(nuke.NukeTool, start_frame=1.0)
+    cmds.currentTime(3)
+    cmds.select(cam)
+
+    def snapshot():
+        groups = {}
+        for sg in cmds.ls(type="shadingEngine"):
+            groups[sg] = sorted(cmds.sets(sg, query=True) or [])
+        faces = dict((m, cmds.polyEvaluate(m, face=True)) for m in cmds.ls(type="mesh"))
+        return sorted(cmds.ls()), groups, faces
+
+    before = snapshot()
+    undo_before = cmds.undoInfo(query=True, undoName=True)
+    # 日本語の入ったフォルダ (Alembic は直接書けないので、英数字の一時フォルダを通す)
+    tmp = os.path.join(tempfile.mkdtemp(), u"ショット 01")
+    os.makedirs(tmp)
+    work_before = set(n for n in os.listdir(tempfile.gettempdir()) if n.startswith("dfx_abc_"))
+    dialog = FakeDialog()
+    orig = cmds.fileDialog2
+    cmds.fileDialog2 = dialog
+    try:
+        dialog.answer = os.path.join(tmp, "cut010")
+        LOGS[:] = []
+        path = run_tool(es.ExportShotTool)
+        after = snapshot()
+        check("モデルの書き出し: シーンを変えない (ノード・マテリアルの割り当て・面の数・時間・選択)",
+              after[0] == before[0] and after[1] == before[1] and after[2] == before[2]
+              and cmds.currentTime(query=True) == 3 and cmds.ls(selection=True, long=True) == [cam]
+              and not cmds.ls("*" + em.TWIN_SUFFIX),
+              "nodes %s groups %s faces %s" % (after[0] == before[0], after[1] == before[1], after[2] == before[2]))
+        check("モデルの書き出し: アンドゥの履歴に残さない (やり直しも無い)",
+              cmds.undoInfo(query=True, undoName=True) != "dfxExportModels"
+              and not cmds.undoInfo(query=True, redoName=True),
+              "%r / %r (前 %r)" % (cmds.undoInfo(query=True, undoName=True),
+                                   cmds.undoInfo(query=True, redoName=True), undo_before))
+        shot = xc.read_shot(path)
+        folder = os.path.join(tmp, "cut010" + em.MODELS_SUFFIX)
+        effects = dict((e["name"], e) for e in shot["effects"])
+        models = shot.get("models") or {}
+        check("モデルの書き出し: ショットの一番上の情報 (最後のフレームの次まで書く)",
+              models.get("format") == "alembic" and models.get("folder") == "cut010_models"
+              and models.get("frames") == [1, 13] and models.get("twin_suffix") == em.TWIN_SUFFIX
+              and models.get("up_axis") == "y" and models.get("linear_unit") == "cm"
+              and models.get("importer") == em.IMPORTER_NAME, str(models))
+        files = [effects[n].get("model", {}).get("file") for n in (rain, fog, ground, boom)]
+        check("モデルの書き出し: エフェクトごとの Alembic ができる (日本語のフォルダでも)",
+              all(f and os.path.getsize(os.path.join(tmp, f.replace("/", os.sep))) > 1000 for f in files)
+              and set(n for n in os.listdir(tempfile.gettempdir()) if n.startswith("dfx_abc_")) == work_before,
+              str(files))
+        importer = os.path.join(tmp, em.IMPORTER_NAME)
+        source = os.path.join(REPO, "dummy_effect_maker", "unreal", "import_shot.py")
+        check("モデルの書き出し: Unreal Engine 用の読み込みスクリプトを隣に置く、ログに案内",
+              os.path.isfile(importer) and open(importer, "rb").read() == open(source, "rb").read()
+              and any(em.IMPORTER_NAME in m for m in LOGS), str(LOGS[-2:]))
+
+        def mats(name):
+            return dict((m["name"], m) for m in effects[name]["model"]["materials"])
+        r = mats(rain)
+        rm = list(r.values())[0]
+        check("マテリアル: 雨は単色・半透明。グループが 1 つなので、そのまま既定のマテリアルになる",
+              len(r) == 1 and effects[rain]["model"]["default_material"] == rm["name"]
+              and rm["texture"] is None and rm["toon"] is None and rm["opaque"] is False
+              and near(rm["track"]["color"], cmds.getAttr(rain + ".dfx_color")[0], 1e-6), str(rm))
+        f = mats(fog)
+        fm = sorted(f.values(), key=lambda m: m["name"])[0]
+        check("マテリアル: 霧は元の絵をコピーして使う (絵の透明度 → 半透明)",
+              len(f) > 1 and all(m["texture_source"] == "file" and m["opaque"] is False for m in f.values())
+              and os.path.isfile(os.path.join(tmp, fm["texture"].replace("/", os.sep)))
+              and len(set(m["texture"] for m in f.values())) == 1, str(fm)[:300])
+        g = mats(ground)
+        gm = sorted(g.values(), key=lambda m: m["name"])[0]
+        png = open(os.path.join(tmp, gm["texture"].replace("/", os.sep)), "rb").read()
+        check("マテリアル: 地表の霧 (ノイズ × マスク) は絵に焼く (128 × 128 の PNG、層ごと)",
+              all(m["texture_source"] == "baked" and m["opaque"] is False for m in g.values())
+              and len(set(m["texture"] for m in g.values())) == len(g)
+              and png[:4] == b"\x89PNG" and png[16:24] == b"\x00\x00\x00\x80\x00\x00\x00\x80", str(gm)[:300])
+        n = mats(boom)
+        fire = [m for m in n.values() if "_fire_" in m["name"]][0]
+        cloud = [m for m in n.values() if "_cloud_" in m["name"]][0]
+        shock = [m for m in n.values() if "_shock_" in m["name"]][0]
+        check("マテリアル: 火球はアニメ調の 2 色 (正面の色・ふちの色・切り替わる向き)。不透明",
+              fire["toon"] == {"range": [0.45, 0.45]} and fire["texture"] is None and fire["opaque"] is True
+              and near(fire["track"]["color"], cmds.getAttr(boom + ".dfx_fire_color")[0], 1e-6)
+              and near(fire["track"]["shade_color"], cmds.getAttr(boom + ".dfx_fire_shade")[0], 1e-6), str(fire))
+        ct = cloud["track"]
+        check("マテリアル: きのこ雲は色が毎フレーム変わる (火の色 → 煙の色)",
+              cloud["toon"] is not None and ct["static"] is False and ct["frames"] == list(range(1, 13))
+              and not near(ct["color"][0], ct["color"][-1], 1e-4)
+              and not near(ct["shade_color"][0], ct["shade_color"][-1], 1e-4), str(ct["color"][:2]))
+        st = shock["track"]
+        want = 1.0 - cmds.getAttr(cmds.listConnections(shock["name"] + ".surfaceShader")[0] + ".outTransparencyR",
+                                  time=6)
+        check("マテリアル: 衝撃波は不透明度が毎フレーム変わる (Maya の値と同じ) → 半透明",
+              st["static"] is False and shock["opaque"] is False and abs(st["opacity"][5] - want) < 1e-5
+              and st["opacity"][0] > st["opacity"][-1], "%s / %s" % (st["opacity"][5], want))
+
+        # Alembic の中身: フェースセットの名前 (= マテリアルの枠の名前) と、形
+        data = open(os.path.join(tmp, effects[boom]["model"]["file"].replace("/", os.sep)), "rb").read()
+        default = effects[boom]["model"]["default_material"]
+        paths = em.mesh_paths(cmds, "|" + boom)
+        uses = {}
+        for p in paths:
+            for sg in em._mesh_groups(p):
+                uses[sg] = uses.get(sg, 0) + 1
+        twins = dict((sg, data.count((sg + em.TWIN_SUFFIX).encode("ascii"))) for sg in uses if sg != default)
+        check("Alembic: 既定でないマテリアルは、インスタンスごとにフェースセットの名前が書かれる (既定は一番多い物)",
+              default == max(uses, key=lambda sg: uses[sg]) and len(twins) == len(n) - 1
+              and all(twins[sg] >= uses[sg] for sg in twins), "%s / %s / %s" % (default, uses, twins))
+        cmds.file(new=True, force=True)
+        cmds.loadPlugin("AbcImport", quiet=True)
+        ascii_copy = os.path.join(tempfile.mkdtemp(), "boom.abc")
+        shutil.copyfile(os.path.join(tmp, effects[boom]["model"]["file"].replace("/", os.sep)), ascii_copy)
+        cmds.AbcImport(ascii_copy.replace(os.sep, "/"), mode="import")
+        from maya.api import OpenMaya as om
+        worst = 0
+        for mesh in cmds.ls(type="mesh", long=True):
+            sel = om.MSelectionList()
+            sel.add(mesh)
+            counts, _ids = om.MFnMesh(sel.getDagPath(0)).getVertices()
+            worst = max(worst, max(counts))
+        flash = [t for t in cmds.ls(type="transform", long=True) if t.endswith("_flash_001")]
+        cmds.currentTime(2)
+        early = cmds.getAttr(flash[0] + ".visibility") if flash else None
+        cmds.currentTime(12)
+        late = cmds.getAttr(flash[0] + ".visibility") if flash else None
+        check("Alembic: 読み戻すと、面は 3・4 角形だけ (Unreal Engine が読める形)、メッシュの数が同じ",
+              worst <= 4 and len(cmds.ls(type="mesh")) == len(paths), "%d / %d, %d" % (worst, len(cmds.ls(type="mesh")),
+                                                                                     len(paths)))
+        check("Alembic: 表示/非表示も入る (閃光は最初だけ見える)", early is True and late is False,
+              "%s / %s" % (early, late))
+
+        # モデルなし・アンドゥ OFF
+        cam = _weather_scene(frames=(1, 4))
+        cmds.select(cam)
+        rain = run_tool(weather.RainTool, count=4)
+        cmds.select(clear=True)
+        boom = run_tool(nuke.NukeTool, start_frame=1.0)
+        dialog.answer = os.path.join(tmp, "plain")
+        plain = xc.read_shot(run_tool(es.ExportShotTool, models=False))
+        check("「モデルも書き出す」OFF: JSON だけ (これまでと同じ)",
+              "models" not in plain and not any("model" in e for e in plain["effects"])
+              and not os.path.isdir(os.path.join(tmp, "plain" + em.MODELS_SUFFIX)))
+        before = snapshot()
+        cmds.undoInfo(state=False)
+        try:
+            dialog.answer = os.path.join(tmp, "noundo")
+            shot = xc.read_shot(run_tool(es.ExportShotTool))
+            off = cmds.undoInfo(query=True, state=True)
+        finally:
+            cmds.undoInfo(state=True)
+        check("アンドゥが OFF でも書き出せて、シーンを変えず、OFF のまま",
+              off is False and snapshot() == before and len([e for e in shot["effects"] if e.get("model")]) == 2,
+              "off %s" % off)
+    finally:
+        cmds.fileDialog2 = orig
+
+
 SECTIONS = (t01_registry, t02_create_everything, t03_undo_redo, t04_options, t05_errors,
            t06_save_and_cleanup, t07_long_travel_visibility, t08_adjust,
            t09_stretch_and_migration, t10_presets, t11_bake, t12_settings_and_ui,
@@ -7113,7 +7285,7 @@ SECTIONS = (t01_registry, t02_create_everything, t03_undo_redo, t04_options, t05
            t47_discharge, t48_wisp, t49_cloth, t50_tunnel_lines, t51_electric, t52_presets_all_types, t53_leaves,
            t54_foot_dust, t55_no_composition_guide, t56_percent_params,
            t57_delete_selected, t58_shake_weight, t59_preset_keys, t60_beam,
-           t61_crayon_texture)
+           t61_crayon_texture, t62_export_models)
 for fn in SECTIONS:
     if not ONLY or any(fn.__name__.startswith(o) for o in ONLY):
         fn()

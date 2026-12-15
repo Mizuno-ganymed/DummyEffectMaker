@@ -1978,3 +1978,145 @@ def test_foot_dust_drifts_low_around_the_emitter():
     # 量 0 なら出ない
     v["amount"] = 0.0
     assert not any(mo.foot_dust(i, 150, v, still, mo.Wind())[2] for i in range(40))
+
+
+# ---------------------------------------------------------------- モデルの書き出しと、Unreal Engine の読み込みスクリプト
+def _load_unreal_importer():
+    """unreal/import_shot.py を、単独のファイルとして読み込む (Unreal Engine の中と同じ)。"""
+    import importlib.util
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.join(repo, "dummy_effect_maker", "unreal", "import_shot.py")
+    spec = importlib.util.spec_from_file_location("dfx_unreal_import_shot", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module, path
+
+
+def test_export_models_plan_split():
+    from dummy_effect_maker.tools import export_models as em
+    # 一番多いグループが既定 (分けない)。残りの「グループが 1 つ」のメッシュだけ分ける
+    groups = {"a1": ["A"], "a2": ["A"], "a3": ["A"], "b1": ["B"], "c1": ["C", "D"], "n1": []}
+    default, split = em.plan_split(groups)
+    assert default == "A" and split == ["b1"]
+    # 同じ数なら、先に出てきた方
+    default, split = em.plan_split({"b1": ["B"], "a1": ["A"]})
+    assert default == "B" and split == ["a1"]
+    # 1 つのグループだけ → 分ける物なし (雨のようにインスタンスが多くても、すぐ終わる)
+    assert em.plan_split(dict(("p%d" % i, ["R"]) for i in range(800))) == ("R", [])
+    # フェースごとの割り当てだけ → 既定なし
+    assert em.plan_split({"c1": ["C", "D"]}) == (None, [])
+    assert em.plan_split({}) == (None, [])
+
+
+def test_export_models_opaque_and_png():
+    import struct
+    import zlib
+    from dummy_effect_maker.tools import export_models as em
+    solid = {"track": {"static": True, "opacity": 1.0}, "_alpha_texture": False}
+    assert em.finish_material(solid)["opaque"] is True and "_alpha_texture" not in solid
+    assert em.finish_material({"track": {"static": True, "opacity": 0.5}})["opaque"] is False
+    assert em.finish_material({"track": {"static": False, "opacity": [1.0, 0.2, 1.0]}})["opaque"] is False
+    assert em.finish_material({"track": {"static": False, "opacity": [1.0, 1.0]}})["opaque"] is True
+    # 絵の透明度を使うマテリアルは、不透明度が 1 でも半透明
+    assert em.finish_material({"track": {"static": True, "opacity": 1.0}, "_alpha_texture": True})["opaque"] is False
+    assert em._opacity((0.25, 0.25, 0.25)) == 0.75 and em._opacity((2.0, 2.0, 2.0)) == 0.0
+    assert em._uniform([(0.5, 0.5, 0.5), (0.501, 0.5, 0.5)]) and not em._uniform([(0.5, 0.5, 0.5), (0.6, 0.5, 0.5)])
+    # 焼いた絵: PNG として読める (RGBA 8 ビット)。色は sRGB、透明度はそのまま
+    with _TempDir() as d:
+        path = os.path.join(d, "bake.png")
+        em.bake_png([(1.0, 0.0, 0.0512695)] * 4, [(0.0, 0.0, 0.0), (1.0, 1.0, 1.0)] * 2, path, 2)
+        data = open(path, "rb").read()
+        assert data[:8] == b"\x89PNG\r\n\x1a\n"
+        width, height, depth, color_type = struct.unpack(">IIBB", data[16:26])
+        assert (width, height, depth, color_type) == (2, 2, 8, 6)
+        start = data.index(b"IDAT") + 4
+        size = struct.unpack(">I", data[start - 8:start - 4])[0]
+        raw = zlib.decompress(data[start:start + size])
+        assert len(raw) == 2 * (1 + 2 * 4)
+        assert tuple(raw[1:5]) == (255, 0, 64, 255) and tuple(raw[5:9]) == (255, 0, 64, 0)
+    assert em.TWIN_SUFFIX == "__dfx" and em.IMPORTER_NAME == "import_to_unreal.py"
+
+
+def test_unreal_importer_is_standalone():
+    from dummy_effect_maker.core import exchange as xc
+    from dummy_effect_maker.tools import export_models as em
+    imp, path = _load_unreal_importer()
+    source = io.open(path, encoding="utf-8").read()
+    # 書き出し先に 1 ファイルだけ置いて使うので、このツールのパッケージを読み込まない
+    assert "import dummy_effect_maker" not in source and "from dummy_effect_maker" not in source
+    assert "from ." not in source
+    assert imp.unreal is None                      # Unreal Engine の外でも読み込める (計算だけ使える)
+    assert imp.FORMAT_NAME == xc.FORMAT_NAME and imp.FORMAT_VERSION == xc.FORMAT_VERSION
+    with pytest.raises(imp.ImportError_):
+        imp.import_shot("nothing.json")
+    with _TempDir() as d:
+        # 書き出しが隣に置くファイルは、この読み込みスクリプトそのもの
+        em.copy_importer(d)
+        assert io.open(os.path.join(d, em.IMPORTER_NAME), encoding="utf-8").read() == source
+        shot = xc.new_shot({"app": "test"}, 24.0, 5, 40)
+        shot["effects"] = [{"name": "a", "model": {"file": "s_models/a.abc", "materials": []}}, {"name": "b"}]
+        shot["cameras"] = [{"name": "persp"}, {"name": "shotCam1"}]
+        xc.write_shot(os.path.join(d, "s.json"), shot)
+        _write_json(os.path.join(d, "other.json"), {"format": "other"})
+        assert [os.path.basename(p) for p in imp.find_shots(d)] == ["s.json"]
+        back = imp.read_shot(os.path.join(d, "s.json"))
+        assert imp.frame_range(back) == (5, 40) and imp.describe(back) == (1, 2)
+        with pytest.raises(imp.ImportError_):
+            imp.read_shot(os.path.join(d, "other.json"))
+        _write_json(os.path.join(d, "new.json"), {"format": xc.FORMAT_NAME, "version": xc.FORMAT_VERSION + 1})
+        with pytest.raises(imp.ImportError_):
+            imp.read_shot(os.path.join(d, "new.json"))
+
+
+def test_unreal_importer_math():
+    from dummy_effect_maker.core import exchange as xc
+    imp, _path = _load_unreal_importer()
+    # 空間: 共通 (右手・Z 上・メートル) → Unreal (左手・Z 上・センチ)。exchange.to_unreal と同じ
+    assert _close3(imp.to_unreal_point((1.0, 2.0, 3.0)), xc.to_unreal((1.0, 2.0, 3.0), (0, 0, 0, 1))[0])
+    # カメラ: 回転なしなら、前は -Z (下)、上は +Y → Unreal では (0, 0, -1) と (0, -1, 0)
+    forward, up = imp.camera_axes((0.0, 0.0, 0.0, 1.0))
+    assert _close3(forward, (0, 0, -1)) and _close3(up, (0, -1, 0))
+    # X 軸で +90 度: 前が +Y (共通) → Unreal の -Y
+    s = math.sqrt(0.5)
+    forward, up = imp.camera_axes((s, 0.0, 0.0, s))
+    assert _close3(forward, (0, -1, 0)) and _close3(up, (0, 0, 1))
+    assert imp.frame_rate(24.0) == (24, 1) and imp.frame_rate(23.976) == (24000, 1001)
+    assert imp.frame_rate(29.97) == (30000, 1001) and imp.frame_rate(12.5) == (12500, 1000)
+    # UV: Unreal に入った UV は V が逆。繰り返し 2、オフセット 0.25 → V のオフセットは 1 - 2 - 0.25
+    assert imp.uv_transform((1.0, 1.0), (0.0, 0.0)) == ((1.0, 1.0), (0.0, 0.0))
+    assert imp.uv_transform((3.0, 2.0), (0.5, 0.25)) == ((3.0, 2.0), (0.5, -1.25))
+    assert imp.unwrap_angles([170.0, -170.0, -160.0, 175.0]) == [170.0, 190.0, 200.0, 175.0]
+    still = {"static": True, "color": [1, 0, 0], "opacity": 1.0}
+    moving = {"static": False, "frames": [5, 6, 7], "color": [[1, 0, 0]] * 3, "opacity": [1.0, 0.5, 0.0]}
+    assert imp.track_frames(still, 5, 7) == [5] and imp.track_frames(moving, 5, 7) == [5, 6, 7]
+    assert imp.track_value(still, "opacity", 2) == 1.0 and imp.track_value(moving, "opacity", 2) == 0.0
+    assert not imp.track_varies(still, "opacity") and imp.track_varies(moving, "opacity")
+    assert not imp.track_varies(moving, "color") and not imp.track_varies(moving, "shade_color")
+    # マテリアルの枠 (フェースセットの名前) → マテリアル
+    names = {"fireSG": 1, "smokeSG": 2}
+    assert imp.slot_material("fireSG", names) == "fireSG"
+    assert imp.slot_material("fireSG__dfx", names) == "fireSG"            # 2 組に分けた片方
+    assert imp.slot_material("ns:smokeSG__dfx", names) == "smokeSG"       # ネームスペース付き
+    assert imp.slot_material("otherSG", names) is None
+    assert imp.slot_material(imp.NO_FACE_SET, names) is None              # 既定が無ければ、親マテリアルのまま
+    assert imp.slot_material(imp.NO_FACE_SET, names, default="smokeSG") == "smokeSG"
+    assert imp.slot_material(imp.NO_FACE_SET, names, default="gone") is None
+    # アニメ調の塗り分け: くっきり (始まり = 終わり) は、境目をはさんだ細い幅にする
+    low, high = imp.toon_range({"range": [0.45, 0.45]})
+    assert abs(low - 0.445) < 1e-9 and abs(high - 0.455) < 1e-9
+    assert imp.toon_range({"range": [0.0, 0.45]}) == (0.0, 0.45) and imp.toon_range(None)[0] < 0.45
+    # カメラ カット: 作ったカメラを優先。最初からあるカメラしか無ければ、最初の物
+    assert imp.cut_camera_index([{"name": "persp"}, {"name": "shotCam1"}]) == 1
+    assert imp.cut_camera_index([{"name": "persp"}, {"name": "top"}]) == 0 and imp.cut_camera_index([]) is None
+    # 手前のクリップ: Unreal の既定 (10cm) より近い時だけ変える
+    assert imp.near_clip_cm({"clip": [0.001, 100.0]}) == 0.1 and imp.near_clip_cm({"clip": [0.05, 100.0]}) == 5.0
+    assert imp.near_clip_cm({"clip": [0.1, 100.0]}) is None and imp.near_clip_cm({}) is None
+    assert imp.unit_scale({"linear_unit": "m"}) == 100.0 and imp.unit_scale(None) == 1.0
+    # プラグインが有効か: 使うクラスが無ければ、プラグインの名前を出す
+    class Fake(object):
+        EditorAssetLibrary = AbcImportSettings = GeometryCacheActor = MovieSceneGeometryCacheTrack = object
+    assert imp.missing_plugins(Fake) == ["Sequencer Scripting"]
+    assert imp.missing_plugins(object) == ["Editor Scripting Utilities", "Alembic Importer", "Geometry Cache",
+                                           "Sequencer Scripting"]
+    assert imp.asset_name(u"カット 01-a") == "01_a" and imp.asset_name(u"日本語") == "unnamed"
+    assert imp.is_ascii("C:/shots/a.abc") and not imp.is_ascii(u"C:/ショット/a.abc")

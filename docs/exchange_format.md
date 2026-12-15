@@ -7,8 +7,12 @@ Maya / Blender のプレビズで作ったダミーエフェクトを、Unreal E
 - 読み書きの共通処理: `dummy_effect_maker/core/exchange.py` (Maya にも Blender にも Unreal にも依存しない)
 - エフェクトの種類とパラメータの一覧: `dummy_effect_maker/catalog.py`
 
-プレビズの見た目 (板や丸のメッシュ) は書かない。**タイミング・配置・パラメータ**を書き、
-質感は Unreal 側で作る。タイミングと配置はプレビズが正本 (Unreal で直したものは戻さない)。
+基本は**タイミング・配置・パラメータ**を書き、質感は Unreal 側で作る。
+タイミングと配置はプレビズが正本 (Unreal で直したものは戻さない)。
+
+Maya の書き出しで「モデルも書き出す」が ON (既定) の時は、プレビズの見た目 (板や丸のメッシュと、その動き・色) も
+一緒に書き出す (下の「モデル」)。書き出し先にできる `import_to_unreal.py` (`dummy_effect_maker/unreal/import_shot.py` のコピー)
+を Unreal Engine の「ツール → Python スクリプトを実行」で選ぶと、ダミーの見た目のままレベルシーケンスまで読み込む。
 
 ## 空間と単位
 
@@ -126,6 +130,70 @@ Unreal への変換 (読み込み時。Unreal は左手系・Z が上・セン�
 | 衝撃波 (`shockwave`) | `ring_normal`: トラック。`normal` (輪の面の向き。Maya は中心のロケータのローカル Y、Blender はローカル Z) |
 | そのほか | 空 (パラメータと controls から作る) |
 
+## モデル (ダミーの形・動き・色)
+
+「モデルも書き出す」が ON の時だけ付く。ショットの一番上に `models`、メッシュのあるエフェクトに `model`。
+OFF の時はどちらも無い (これまでのファイルと同じ)。形式の番号は 1 のまま (知らない項目は無視、の約束どおり)。
+
+```
+cut010.json                  ショットのファイル
+cut010_models/dfx_nuke1.abc  エフェクトごとの形と動き (Alembic)
+cut010_models/*.png          テクスチャ (元の絵のコピー、または焼いた絵)
+import_to_unreal.py          Unreal Engine 用の読み込みスクリプト
+```
+
+```json
+"models": {"format": "alembic", "folder": "cut010_models", "importer": "import_to_unreal.py",
+           "frames": [1, 121], "twin_suffix": "__dfx", "up_axis": "y", "linear_unit": "cm"}
+```
+
+| 項目 | 内容 |
+| --- | --- |
+| `frames` | Alembic に入っているフレームの範囲。**最後のフレームの次まで**書く (Unreal Engine のジオメトリ キャッシュは、長さちょうどの時刻で頭に戻るため) |
+| `up_axis` / `linear_unit` | Alembic の中の空間 (元のソフトのまま。JSON の `space` とは別)。ワールド空間で、表示/非表示込み |
+| `twin_suffix` | フェースセットの名前の後ろに付くことがある文字 (下) |
+
+```json
+"model": {"file": "cut010_models/dfx_nuke1.abc", "default_material": "dfx_nuke1_cloud_matSG",
+          "materials": [{"name": "dfx_nuke1_fire_matSG", "shader": "dfx_nuke1_fire_mat",
+                         "texture": null, "texture_source": null, "opaque": true,
+                         "toon": {"range": [0.45, 0.45]},
+                         "track": {"static": true, "color": [1.0, 0.8, 0.35], "shade_color": [0.95, 0.35, 0.08],
+                                   "opacity": 1.0, "uv_repeat": [1.0, 1.0], "uv_offset": [0.0, 0.0]}}]}
+```
+
+| 項目 | 内容 |
+| --- | --- |
+| `file` | Alembic (ショットのファイルのフォルダからの場所) |
+| `materials[].name` | マテリアルの名前 (Maya のシェーディンググループ)。**Alembic のフェースセットの名前**と同じ |
+| `default_material` | フェースセットの無いメッシュのマテリアル (エフェクトの中で一番多く使われている物。無ければ null) |
+| `texture` / `texture_source` | テクスチャ (ショットのフォルダからの場所。無ければ null)。`file` = 元の絵のコピー、`baked` = ランプ・ノイズなどを 128 × 128 に焼いた絵 (最初のフレームの見た目。動かない) |
+| `opaque` | ずっと不透明か (不透明度が 1 のままで、絵の透明度も使わない)。Unreal 側は不透明のマテリアルにする (前後の重なりが正しく出る) |
+| `toon` | アニメ調の 2 色 (見る向きで塗り分ける) の時だけ。`range` は「ふちの色に切り替わる向き (0 = 真横、1 = 正面)」の始まりと終わり (同じ値ならくっきり)。違えば null |
+| `track` | 毎フレームの `color` (r, g, b)・`opacity`・`uv_repeat`・`uv_offset` (Maya の place2dTexture と同じ意味)、アニメ調なら `shade_color` (ふちの色) |
+
+見た目は「色 = `color` × テクスチャの色、不透明度 = `opacity` × テクスチャの透明度」。ライティングは無し。
+
+**フェースセットの名前**: Maya の Alembic の書き出しは、メッシュ全体が 1 つのマテリアルだと、フェースセット (= 名前) を書かない。
+そこで書き出す間だけ、最後の面を「同じ見た目の、もう 1 つのシェーディンググループ」(名前の後ろに `twin_suffix`) に移して
+2 組に分ける (終わったら元に戻す)。読み込む側は、`twin_suffix` を外した名前のマテリアルを入れる。
+エフェクトの中で一番多いマテリアルは分けずに、`default_material` として伝える (インスタンスが数百個あっても速い)。
+5 角形以上の面は、書き出す間だけ三角形に分ける (Unreal Engine の Alembic の読み込みは 3・4 角形だけ)。
+
+### Unreal Engine 側 (import_to_unreal.py)
+
+`/Game/DummyEffectMaker/<ショットの名前>/` に、`GC_<エフェクト>` (ジオメトリ キャッシュ)・`MI_<マテリアル>`・`T_<テクスチャ>`・
+`LS_<ショットの名前>` (レベルシーケンス) を作り、開いているレベルにアクタとカメラを置く。
+
+- 親マテリアルは `/Game/DummyEffectMaker/M_DummyEffect` (ライティングなし・半透明・両面) と `M_DummyEffectOpaque` (不透明)。
+  パラメータは `Color` / `Opacity` / `Texture` / `UVScale` / `UVOffset` / `ShadeColor` / `ShadeMix` / `ToonStart` / `ToonEnd`、
+  全体の明るさの `Brightness` (読み込みでは触らない。すでにある親マテリアルは作り直さない)
+- 途中で変わる色・不透明度・UV は、レベルシーケンスのマテリアルのトラックにキーを打つ
+- Alembic は「トラックを 1 つにまとめる」設定で読む (マテリアルの枠がフェースセットの名前ごとにまとまる)
+- 空間: 共通の空間の (x, y, z) メートル → Unreal の (x, -y, z) × 100 センチ。カメラはローカル -Z が前、+Y が上
+- 同じショットをもう一度読み込むと、同じ名前の物を作り直す (レベルシーケンスの中も)
+- 日本語の入ったフォルダの Alembic は、英数字だけの一時フォルダにコピーしてから読む (Alembic のライブラリの制限)
+
 ## 種類の一覧
 
 `catalog.describe_all()` で、全部の種類のパラメータの定義を出せる。
@@ -143,4 +211,5 @@ Unreal への変換 (読み込み時。Unreal は左手系・Z が上・セン�
 ## 今後
 
 - Blender 版も同じ形式で書き出す (Blender は Z が上・メートルなので、座標はそのまま)
+- モデルの書き出しは、今は Maya 版だけ
 - 形式を変える時は `FORMAT_VERSION` を上げ、古い形式も読めるようにする
