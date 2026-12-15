@@ -451,8 +451,7 @@ def ribbons(polylines, half):
 
 
 def build_density_view(root, frame, v):
-    """むらの表示: 中心の円のまわりの閉じた線 (細い帯のメッシュ。レンダリングに写らない・手前に描く。
-    構図ガイドと同じ作り)。形は作成・更新した時の値 (dfx_density) と、毎フレームの円の中心で update が置く。"""
+    """むらの表示: 中心の円のまわりの閉じた線 (細い帯のメッシュ。レンダリングに写らない・手前に描く)。形は作成・更新した時の値 (dfx_density) と、毎フレームの円の中心で update が置く。"""
     mesh = bpy.data.meshes.new(root.name + "_densityView")
     mesh.materials.append(rt.flat_material(root.name + "_densityViewMat", mfl.DENSITY_VIEW_COLOR, 1.0, owner=root))
     rt.own(root, mesh)

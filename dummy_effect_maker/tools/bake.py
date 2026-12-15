@@ -57,7 +57,7 @@ class BakeTool(BaseTool):
 
         if v["target"] == TARGET_ALL:
             from .. import catalog
-            roots = [r for r in mu.all_effect_roots()   # 構図ガイドは見るだけなので入れない
+            roots = [r for r in mu.all_effect_roots()   # 見るだけの物 (古い版の構図ガイド) は入れない
                      if cmds.getAttr(r + "." + mu.EFFECT_TYPE_ATTR) not in catalog.VIEW_ONLY_TYPES]
             if not roots:
                 raise ToolError(u"シーンにベイクできるエフェクトがありません")

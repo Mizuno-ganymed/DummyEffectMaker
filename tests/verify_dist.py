@@ -8,6 +8,8 @@ Maya:    zip を展開 → install.mel を source (入れる先は DFX_INSTALL_D
          入れた所から読み込まれる・ツールが全部ある・エフェクトを作れる・入れ直せる
 Blender: zip を展開 → アドオン (dummy_effect_maker_addon) を読み込んで register → タブ・ツールがある・
          エフェクトを作れる → unregister
+構図ガイド (独立したツール。別の zip) も同じように確かめる (入れる先は COMPOSITION_GUIDE_INSTALL_DIR)。
+2 つのツールは、片方だけ入れても動く (たがいに読み込まない)。
 """
 from __future__ import print_function
 
@@ -33,16 +35,28 @@ def finish():
     fails = [n for n, ok in RESULTS if not ok]
     print("\nSUMMARY: %d passed, %d failed" % (len(RESULTS) - len(fails), len(fails)))
     sys.stdout.flush()
+    if "maya.standalone" in sys.modules:
+        # Maya をきちんと終わらせる (そのまま抜けると Maya が落ちて、一時フォルダに回復用のシーンを残す)
+        import maya.standalone
+        maya.standalone.uninitialize()
     os._exit(1 if fails else 0)
+
+
+CG_ZIPS = []   # 構図ガイドの zip (Maya 用, Blender 用)
 
 
 def build_and_extract():
     tmp = tempfile.mkdtemp(prefix="dfx_dist_")
     maya_zip, blender_zip = build_dist.build(os.path.join(tmp, "dist"))
+    CG_ZIPS[:] = build_dist.build_composition_guide(os.path.join(tmp, "dist"))
     out = os.path.join(tmp, "extracted")
-    for z in (maya_zip, blender_zip):
+    for z in (maya_zip, blender_zip) + tuple(CG_ZIPS):
         zipfile.ZipFile(z).extractall(os.path.join(out, os.path.basename(z)[:-4]))
     return tmp, out, maya_zip, blender_zip
+
+
+def loaded(package):
+    return sorted(m for m in sys.modules if m.split(".")[0] == package)
 
 
 def run_maya():
@@ -90,8 +104,71 @@ def run_maya():
     import dummy_effect_maker as again
     check("入れ直すと前の版は置き換わる", not os.path.exists(marker) and again is not dummy_effect_maker)
     check("ユーザーのフォルダには書いていない", dest.startswith(tempfile.gettempdir()))
+    check("Dummy Effect Maker だけ入れた時、構図ガイドは読み込まれない (カメラ タブにも無い)",
+          not loaded("composition_guide") and not [t for t in tools if u"構図" in t.label])
+    run_maya_composition_guide(tmp, out)
     shutil.rmtree(tmp, ignore_errors=True)
     finish()
+
+
+def write_png(path, width=64, height=36, rgb=(200, 60, 40)):
+    """テスト用の小さな絵 (PNG) を書く (Maya・Blender・Qt を使わない)。"""
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xffffffff)
+    row = b"\x00" + bytes(bytearray(rgb)) * width
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(row * height)) + chunk(b"IEND", b""))
+    return path
+
+
+def run_maya_composition_guide(tmp, out):
+    """構図ガイドの zip (Maya 用): install.mel で別の場所に入れて、カメラに付けられる。"""
+    from maya import cmds, mel
+    ver = build_dist.version(build_dist.CG_PACKAGE)
+    src = os.path.join(out, os.path.basename(CG_ZIPS[0])[:-4], "CompositionGuide_maya_%s" % ver)
+    check("構図ガイドの zip (Maya): install.mel・説明書・ツール (Blender のコード・Dummy Effect Maker は入れない)",
+          all(os.path.exists(os.path.join(src, n)) for n in ("install.mel", "composition_guide_install.py",
+                                                              "INSTALL.txt", "composition_guide/__init__.py",
+                                                              "composition_guide/ui/window.py"))
+          and not os.path.exists(os.path.join(src, "composition_guide", "blender"))
+          and not os.path.exists(os.path.join(src, "dummy_effect_maker")))
+    dest = os.path.join(tmp, "user_maya_scripts_cg")   # Dummy Effect Maker とは別の場所 (これだけで動くことを見る)
+    os.environ["COMPOSITION_GUIDE_INSTALL_DIR"] = dest
+    for name in loaded("dummy_effect_maker"):
+        del sys.modules[name]
+    sys.path[:] = [p for p in sys.path if "user_maya_scripts" not in p or p == dest]
+    mel.eval('source "%s/install.mel";' % src.replace("\\", "/"))
+    import composition_guide
+    where = os.path.normcase(os.path.dirname(os.path.abspath(composition_guide.__file__)))
+    check("構図ガイド: install.mel で入る (入れた所から読み込まれる)",
+          where == os.path.normcase(os.path.join(dest, "composition_guide")) and composition_guide.__version__ == ver,
+          where)
+    from composition_guide import maya_guide
+    cmds.file(new=True, force=True)
+    cam = cmds.camera(name="distCam")[0]
+    cmds.select(cam)
+    root, created = maya_guide.attach()
+    check("構図ガイド: 入れたツールで、カメラに付けられる",
+          created and cmds.objExists(root) and maya_guide.camera_of(root) == cmds.ls(cam, long=True)[0])
+    picture = write_png(os.path.join(tmp, "background.png")).replace("\\", "/")
+    background = maya_guide.background
+    bg, made = background.attach_file(picture, cam, dict(opacity=50))
+    check("構図ガイド: 入れたツールで、カメラの背景に絵を貼れる (動画を連番にする部分も入っている)",
+          made and background.background_of(cam) == bg and background.info(bg)["file"] == picture
+          and abs(background.info(bg)["aspect"] - 64 / 36.0) < 1e-6 and background.read(bg)["opacity"] == 50.0
+          and os.path.isfile(os.path.join(dest, "composition_guide", "movie.py")), str(background.info(bg)))
+    check("構図ガイド: Dummy Effect Maker を読み込まずに動く", not loaded("dummy_effect_maker"),
+          str(loaded("dummy_effect_maker")[:3]))
+    marker = os.path.join(dest, "composition_guide", "old_file.txt")
+    open(marker, "w").close()
+    mel.eval('source "%s/install.mel";' % src.replace("\\", "/"))
+    import composition_guide as again
+    check("構図ガイド: 入れ直すと前の版は置き換わる", not os.path.exists(marker) and again is not composition_guide)
 
 
 def run_blender():
@@ -127,11 +204,62 @@ def run_blender():
     cat, name = ui.operator_idname(tool).split(".")
     res = getattr(getattr(bpy.ops, cat), name)()
     check("アドオンでエフェクトを作れる (ビーム)", res == {"FINISHED"} and bpy.data.objects.get("dfx_homing1"))
+    check("Dummy Effect Maker だけ入れた時、構図ガイドは読み込まれない (タブにも無い)",
+          not loaded("composition_guide") and not [t for t in ui._TOOLS if u"構図" in t.label]
+          and not hasattr(bpy.types, "COMPGUIDE_PT_main"))
     addon.unregister()
     check("無効にすると外れる", not hasattr(bpy.types, "DFX_PT_selected")
           and "dummy_effect_maker" not in sys.modules)
+    run_blender_composition_guide(out)
     shutil.rmtree(tmp, ignore_errors=True)
     finish()
+
+
+def run_blender_composition_guide(out):
+    """構図ガイドの zip (Blender 用): アドオンとして読み込んで、カメラに付けられる。"""
+    import bpy
+    ver = build_dist.version(build_dist.CG_PACKAGE)
+    folder = os.path.join(out, os.path.basename(CG_ZIPS[1])[:-4])
+    inside = os.path.join(folder, "composition_guide_addon", "composition_guide")
+    check("構図ガイドの zip (Blender): アドオンのフォルダ (composition_guide_addon) に __init__.py とツール "
+          "(Maya 用のコード・Dummy Effect Maker は入れない)",
+          os.path.isfile(os.path.join(folder, "composition_guide_addon", "__init__.py"))
+          and os.path.isfile(os.path.join(folder, "composition_guide_addon", "INSTALL.txt"))
+          and os.path.isdir(os.path.join(inside, "blender"))
+          and not os.path.exists(os.path.join(inside, "ui")) and not os.path.exists(os.path.join(inside, "maya_guide.py"))
+          and not os.path.exists(os.path.join(folder, "composition_guide_addon", "dummy_effect_maker")))
+    sys.path[:] = [p for p in sys.path if "DummyEffectMaker_blender" not in p and "dummy_effect_maker_addon" not in p]
+    sys.path.insert(0, folder)
+    import composition_guide_addon as addon
+    check("構図ガイド: bl_info の版が zip の版", ".".join(str(n) for n in addon.bl_info["version"]) == ver,
+          str(addon.bl_info["version"]))
+    addon.register()
+    import composition_guide
+    where = os.path.normcase(os.path.dirname(os.path.abspath(composition_guide.__file__)))
+    check("構図ガイド: アドオンの中のツールが読み込まれる (サイドバーに「構図ガイド」タブ)",
+          where == os.path.normcase(inside) and hasattr(bpy.types, "COMPGUIDE_PT_main"), where)
+    cam = bpy.data.objects.new("distCam", bpy.data.cameras.new("distCam"))
+    bpy.context.scene.collection.objects.link(cam)
+    bpy.context.scene.camera = cam
+    res = bpy.ops.compguide.attach()
+    guide = bpy.data.objects.get("compGuide")
+    check("構図ガイド: アドオンで、カメラに付けられる",
+          res == {"FINISHED"} and guide is not None and guide.composition_guide.camera == cam
+          and len(guide.data.polygons) == 4)
+    picture = write_png(os.path.join(out, "background.png"))
+    res = bpy.ops.compguide.background_set(filepath=picture)
+    import composition_guide.blender as cgb
+    entry = cgb.background_entry(cam)
+    check("構図ガイド: アドオンで、カメラの背景に絵を貼れる (Maya 用のコードは入っていない)",
+          res == {"FINISHED"} and entry is not None and tuple(entry.image.size) == (64, 36)
+          and hasattr(bpy.types, "COMPGUIDE_PT_background")
+          and not os.path.exists(os.path.join(inside, "movie.py"))
+          and not os.path.exists(os.path.join(inside, "maya_background.py")))
+    check("構図ガイド: Dummy Effect Maker を読み込まずに動く", not loaded("dummy_effect_maker"),
+          str(loaded("dummy_effect_maker")[:3]))
+    addon.unregister()
+    check("構図ガイド: 無効にすると外れる", not hasattr(bpy.types, "COMPGUIDE_PT_main")
+          and not loaded("composition_guide"))
 
 
 if __name__ == "__main__":

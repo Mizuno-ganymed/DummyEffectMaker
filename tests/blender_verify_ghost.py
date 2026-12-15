@@ -483,7 +483,7 @@ def g04_trail():
     root["dfx_width_start"] = 0.5
     root["dfx_width_end"] = 1.5
     root["dfx_length"] = 4.0
-    root["dfx_opacity_start"] = 0.3
+    root["dfx_opacity_start"] = 30.0   # 割合はカスタムプロパティでは 0〜100 (計算は 0.3)
     check_trail(root, (12,), u"パラメータを変えた次のフレーム")
     alpha = obj.data.materials[0].node_tree.nodes["dfx_alpha"]
     check("軌跡: 不透明度 (根元 → 先) がすぐ反映", abs(alpha.inputs[2].default_value - 0.3) < 1e-6

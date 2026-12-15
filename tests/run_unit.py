@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""pytest なしで tests/test_core.py を動かす (pytest.raises / approx だけ代用)。Maya も Blender も要らない。
+"""pytest なしで tests/test_core.py (Dummy Effect Maker) と tests/test_composition_guide.py (構図ガイド) を動かす
+(pytest.raises / approx だけ代用)。Maya も Blender も要らない。
 
     python tests/run_unit.py            全部
     python tests/run_unit.py <リポジトリ> リポジトリの場所を指定する時 (既定はこのファイルの 1 つ上)
-pytest があれば `python -m pytest tests/test_core.py` でもよい。
+pytest があれば `python -m pytest tests/test_core.py tests/test_composition_guide.py` でもよい。
 """
 import contextlib
 import math
@@ -40,13 +41,16 @@ fake.raises = raises
 fake.approx = approx
 sys.modules["pytest"] = fake
 
-import test_core as m
+import test_composition_guide
+import test_core
+
 f = 0
-for n, fn in sorted(vars(m).items()):
-    if n.startswith("test_") and callable(fn):
-        try:
-            fn(); print("PASS", n)
-        except Exception:
-            f += 1; print("FAIL", n); traceback.print_exc()
+for m in (test_core, test_composition_guide):
+    for n, fn in sorted(vars(m).items()):
+        if n.startswith("test_") and callable(fn):
+            try:
+                fn(); print("PASS", n)
+            except Exception:
+                f += 1; print("FAIL", n); traceback.print_exc()
 print("failed:", f)
 sys.exit(1 if f else 0)

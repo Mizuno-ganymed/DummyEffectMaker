@@ -3,6 +3,11 @@
 プレビズ用のダミーエフェクトを作るツール群。Maya 版 (PySide のランチャー) と Blender 版 (アドオン) があり、
 同じパラメータ・同じ計算・同じ書き出しの形式。使い方とエフェクトごとの説明は README.md、受け渡し形式は docs/exchange_format.md。
 
+このリポジトリにはツールが 2 つある (**たがいに読み込まない**。片方だけ入れても動く。zip も版も別):
+
+- `dummy_effect_maker/` … Dummy Effect Maker (この文書の大部分)
+- `composition_guide/` … 構図ガイド (下の「構図ガイド (独立したツール)」。0.3.0 までは Dummy Effect Maker のカメラ タブにあった)
+
 ## やり取りの約束
 
 - **日本語**でやり取りする (コード中のコメント・ツールの表示名も日本語)
@@ -23,7 +28,6 @@
   - 乱数は `wx.mel_hash` (MEL) と `motion.h` / `_weather.hash01` (Python) が同じ式
   - 粒は `wx.chunked_expressions` で 10 個ずつのエクスプレッション。出力は `wx.mel_store_transform`
     ($p / 正規直交の $X $Y $Z / $S / $vis)
-- `dummy_effect_maker/composition.py` … 構図ガイドの線と使い方の文章 (Maya / Blender / 使い方のウインドウで共通。画面の (u, v) で書く)
 - `dummy_effect_maker/aura.py` … 弾にまとわりつく雷 (ビーム・エネルギー弾の「雷をまとう」) の形とパラメータ (Maya / Blender で共通)
 - `dummy_effect_maker/crayon.py` … 集中線・スピードラインの「質感」(クレヨンのかすれ) のパラメータと計算 (Maya / Blender で共通)。
   Maya は solidFractal → setRange (`focus_lines.build_grain`)、Blender はノイズ → Map Range (`blender/tools/focus_lines.add_grain`)。
@@ -58,9 +62,49 @@
 6. README.md (タブの説明・エフェクトの節・ファイル一覧) と docs/manual.html (図付きの説明書。カードを 1 つ)、
    `manual.py` の `LABEL_ANCHORS` (ツールの名前の始まり → カードの `id`。タブを足したら `TAB_ANCHORS` も)
 
+## 構図ガイド (独立したツール)
+
+- パッケージは `composition_guide/`。**`dummy_effect_maker` を import しない** (単体テストがソースを見て確かめる)。
+  逆も同じ (Dummy Effect Maker から構図ガイドを読まない)。共通で使いたい物が出ても、コピーして持つ
+- `lines.py` … 線の位置 (画面の (u, v)。左下が (0, 0))・主役を置く目安の点・使い方の文章。`settings.py` … 設定の定義
+  (名前・既定値・範囲・どのガイドの時だけ効くか)。どちらも Maya / Blender に依存しない
+- Maya 版: `maya_guide.py` (作る・探す・読み書き・消す) と `ui/window.py` (設定 + 図 + 使い方のウインドウ。Maya の外でも開ける)。
+  ルートは `compGuideN`、設定は `cg_<名前>` のアトリビュート (全部すぐ反映。更新の仕組みは無い)。ルートの下に無いノード
+  (計算のノード・エクスプレッション) は `cgNodes` (メッセージ) につないでおき、消す時に一緒に消す。
+  ウインドウは `backend` (= `maya_guide`) だけを通してシーンを触る。選択・シーンの変化は scriptJob で受ける
+  (画面なしの mayapy では scriptJob が作れない → `watch` は空の一覧を返す)
+- Blender 版: `blender/__init__.py`。線のメッシュ 1 つ (`compGuide`) がチャイルドオブでカメラに付き、設定は
+  `Object.composition_guide` (PropertyGroup)。メッシュは**カメラの座標**で作る (画面の枠は `Camera.view_frame`。
+  シフト・センサーの合わせ方込み)。作り直すのは「条件」(設定・枠・解像度) が変わった時だけ (メッシュのカスタムプロパティ
+  `compguide_signature` と比べる。depsgraph の知らせの中で作り直しても、次は同じ条件なので止まる)
+- **背景 (絵・動画)**: 設定・ファイルの種類・連番の見つけ方・合わせ方の式は `background.py` (Maya / Blender / Qt に依存しない)。
+  - Maya: `maya_background.py`。カメラのイメージプレーン `compBackgroundN` (設定は `cgb_<名前>`)。大きさ・不透明度・
+    手前/奥・連番の番号は、エクスプレッション `compBackgroundN_fit` が決める (`background.fit_size` / `sequence_frame` と**同じ式**。
+    片方を変えたらもう片方も)。`imagePlane.fit` は 4 (大きさに合わせる) で、`sizeX/Y` を画面 (水平アパーチャ × 解像度の縦横比) から出す。
+    ウインドウは `backend.background` (= `maya_guide.background`) を通して触る
+  - **Maya は mp4 をイメージプレーンに直接貼れなかった** (画面なしの描画で何も出ない) ので、`movie.py` が Maya の中の Qt
+    (PySide6 の QtMultimedia。Maya 2025 以降) で連番の jpg に変換する。絵の番号はフレームの時刻から決める
+    (保存が間に合わずフレームが飛んでも、後ろがずれない)。結果は動画の隣の `<名前>_frames` (frames.json で使い回す)
+  - **イメージプレーンのパスは `|cam|camShape->|compBackground1`** (`->` が入る)。`"|"` で切って親をたどる所は、
+    途中の名前がノードにならないので `cmds.objExists` で確かめる (`maya_guide.selected_guides`)
+  - `useFrameExtension` を ON にすると Maya が時間を `frameExtension` に自動でつなぐ → 外してからエクスプレッションをつなぐ
+  - Blender: `blender/__init__.py` の「背景」の節。カメラの `background_images` に 1 つ足す。どれがこのツールの物かは、
+    カメラのデータの `composition_guide_background.image / .clip` と同じデータを指す背景画像、で見分ける
+    (だから絵・動画は毎回新しく読む。使う人が貼った同じ絵と取り違えない)。背景画像を消す前に `entry.image = None` にする
+    (消すだけでは「使っている数」が減らず、データが残る)
+  - テストの絵は一時フォルダに作る。動画は `tests/data/clip.mp4` (Maya のテストは一時フォルダにコピーしてから変換する。
+    リポジトリの中に `_frames` フォルダを作らない)
+- 前の版の `dfx_compGuideN` は扱わない (`catalog.VIEW_ONLY_TYPES` に種類名だけ残してあり、Dummy Effect Maker の
+  ベイク・書き出しの「すべて」に巻き込まない)
+- 版は `composition_guide/__init__.py` の `__version__` (Dummy Effect Maker の版とは別に上げる)
+- 使い方は README.md の「構図ガイド (独立したツール)」と、zip に入る `scripts/dist/composition_guide/INSTALL_*.txt`
+  (図付きの説明書 docs/manual.html は Dummy Effect Maker の物。構図ガイドは「別のツールになった」という案内だけ)
+
 ## 配布
 
 - `python scripts/build_dist.py` で `dist/` に Maya 用 (install.mel をドラッグで入れる) と Blender 用 (アドオン) の zip。
+  2 つのツールの分で 4 つできる (`build()` は Dummy Effect Maker、`build_composition_guide()` は構図ガイド、`build_all()` は両方)。
+  構図ガイドのインストーラ・説明書は `scripts/dist/composition_guide/`
   版は `dummy_effect_maker/__init__.py` の `__version__` (上げる時は docs/manual.html の 2 か所と
   scripts/blender_addon.py の `bl_info` も同じ番号に。説明書の版は単体テストが確かめる)。インストーラ・説明書は `scripts/dist/`
 - 図付きの説明書 `docs/manual.html` も両方の zip に入る (1 ファイルで完結。外部の読み込みなし)。zip の一番上 (入れる前に読む用) と、
@@ -72,16 +116,20 @@
 
 | テスト | 動かし方 | 時間 |
 | --- | --- | --- |
-| 単体 (Maya・Blender 不要) | `python tests/run_unit.py` | 数秒 |
+| 単体 (Maya・Blender 不要。2 つのツールとも) | `python tests/run_unit.py` | 数秒 |
 | Maya 版 (全部) | `PYTHONIOENCODING=utf-8 "C:/Program Files/Autodesk/Maya2027/bin/mayapy.exe" tests/maya_verify.py` | 約 10 分 |
 | Maya 版 (一部) | 上の最後に節の名前の始まりを付ける (例: `t53 t45_`) | — |
 | Blender 版 | `"C:/Program Files/Blender Foundation/Blender 5.1/blender.exe" -b --factory-startup --python tests/blender_verify.py -- <リポジトリ>` | 約 1 分 |
 | Blender 版 (集中線・スピードライン) | 上の `blender_verify.py` を `blender_verify_lines.py` に | 約 1 分 |
-| 配布物 (Maya) | `mayapy tests/verify_dist.py maya` (zip を作って一時フォルダに入れて動かす) | 約 30 秒 |
+| 配布物 (Maya) | `mayapy tests/verify_dist.py maya` (zip を作って一時フォルダに入れて動かす。2 つのツールとも) | 約 30 秒 |
 | 配布物 (Blender) | `blender -b --factory-startup --python tests/verify_dist.py -- blender` | 約 30 秒 |
+| 構図ガイド (Maya) | `PYTHONIOENCODING=utf-8 mayapy tests/composition_guide_maya_verify.py` (後ろに `c08 c11` などで一部だけ) | 約 1 分 |
+| 構図ガイド (Blender) | `blender -b --factory-startup --python tests/composition_guide_blender_verify.py` | 約 10 秒 |
 
 - 長いテスト (Maya の全部) はバックグラウンドで動かす
 - 変更したら、少なくとも単体と、関係する Maya の節・Blender を通してから渡す。最後に Maya の全部も通す
+- mayapy のテストは、最後に `maya.standalone.uninitialize()` してから終わる (`os._exit` でそのまま抜けると Maya が落ちて、
+  一時フォルダに回復用のシーン `…[回復-…].ma` を残す)
 
 - **Maya の見た目を画像で確かめる**: mayapy でシーンを一時フォルダに保存して、
   `"C:/Program Files/Autodesk/Maya2027/bin/Render.exe" -r hw2 -cam persp -x 960 -y 540 -s 1 -e 1 -of png -im <名前> -rd <出力先> <シーン.ma>`

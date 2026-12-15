@@ -259,7 +259,7 @@ def l02_far():
     check_far(root, ml.RAIN_FAR, False, (12, 25), u"遠景の雨 (風)")
     # 即反映
     root["dfx_radius"] = 20.0
-    root["dfx_opacity_far"] = 0.05
+    root["dfx_opacity_far"] = 5.0   # 割合はカスタムプロパティでは 0〜100 (計算は 0.05)
     root["dfx_color"] = (1.0, 0.5, 0.25)
     frame(16)
     check("遠景の雨: パラメータを変えると次のフレームで反映", abs(layers[0].scale[0] - 20) < 1e-6
@@ -415,7 +415,7 @@ def l04_fog_depth():
             if mw.to_3x3().col[2].normalized().dot(-fwd) < 0.9999:
                 bad.append(("facing", f, k))
     check("遠景の重ね板: カメラに付いて動き、カメラの前に並ぶ (Maya 版と同じ距離・幅)", not bad, str(bad[:2]))
-    root["dfx_density"] = 0.5
+    root["dfx_density"] = 50.0   # 割合はカスタムプロパティでは 0〜100 (計算は 0.5)
     root["dfx_end"] = 100.0
     root["dfx_color"] = (0.5, 0.6, 0.7)
     frame(8)
@@ -527,9 +527,9 @@ def l05_ground_fog():
     op(bwind.WindTool, strength=0.25)
     check("地霧: 風を作るとつながる", root.get("dfx_wind") == bpy.data.objects.get("dfx_wind1"))
     check_ground(root, (4, 21), u"地霧 (回した箱・風)")
-    root["dfx_opacity"] = 0.3
+    root["dfx_opacity"] = 30.0   # 割合はカスタムプロパティでは 0〜100 (計算は 0.3)
     root["dfx_falloff"] = 0.0
-    root["dfx_edge"] = 0.6
+    root["dfx_edge"] = 60.0
     root["dfx_tile"] = 4.0
     frame(22)
     check("地霧: パラメータを変えると次のフレームで反映 (落ち方 0 で全部同じ濃さ)",

@@ -46,7 +46,6 @@ LABEL_ANCHORS = {
     u"エネルギー弾": "energy",
     u"コリジョン": "impact",
     u"着弾爆発": "impact",
-    u"構図ガイド": "comp",
     u"集中線": "focus",
     u"スピードライン": "speed",
     u"スピードライン (トンネル)": "tunnel",

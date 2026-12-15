@@ -23,7 +23,9 @@ PARTICLES = "particles"    # 粒で作る天候
 LAYERS = "layers"          # 大きな板で作る天候・霧
 MOTION = "motion"          # オブジェクトの動きに付けるもの (お化けブラー)
 CONTROL = "control"        # ほかのエフェクトを動かすもの (風)
-# 画面で見るだけの物 (ベイク・書き出しの「すべて」に入れない。選んだ時だけ対象)
+# 画面で見るだけの物 (ベイク・書き出しの「すべて」に入れない)。
+# 構図ガイドは 0.3.0 までこのツールの中にあった (今は別のツール composition_guide)。
+# 古い版で作った dfx_compGuideN がシーンに残っていても、ベイク・書き出しに巻き込まない
 VIEW_ONLY_TYPES = ("composition_guide",)
 
 
@@ -90,7 +92,6 @@ _WEATHER_GROUPS = {
     "electric_real": PARTICLES, "electric_anime": PARTICLES,
     "leaves_fall": PARTICLES, "leaves_vortex": PARTICLES,
     "foot_dust": PARTICLES, "foot_dust_mesh": PARTICLES, "wisp": PARTICLES, "cloth_waves": LAYERS, "tunnel_lines": CAMERA,
-    "composition_guide": CAMERA,
 }
 
 _CACHE = []
@@ -115,7 +116,7 @@ def specs():
         out.append(EffectSpec(kind.effect_type, kind.noun, MOTION, kind.stored_params(),
                               kind.live, kind.rebuild))
     for module_name in ("wind", "weather", "weather_layers", "wisp", "lightning", "electric", "leaves", "foot_dust", "explosion_single", "nuke", "cloth",
-                        "tunnel_lines", "composition_guide"):
+                        "tunnel_lines"):
         _tools(module_name)  # 種類を登録させる
     wx = _tools("_weather")
     for effect_type in sorted(wx.KINDS, key=lambda t: wx.KINDS[t].tool.order):
