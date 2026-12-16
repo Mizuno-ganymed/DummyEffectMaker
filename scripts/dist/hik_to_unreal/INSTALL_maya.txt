@@ -20,7 +20,7 @@ Unreal にある完成モデルに、骨の動きだけを割り当てること�
 ■ 準備 (Unreal Engine)
   入れる物はありません。「編集 → プラグイン」で次を有効にして、エディタを再起動してください:
       Python Editor Script Plugin、Sequencer Scripting、Control Rig、Interchange、IK Rig
-  動く BG か Dummy Effect Maker のエフェクトも持っていく時は、次も:
+  Dummy Effect Maker のエフェクトか、Alembic の動く BG も持っていく時は、次も:
       Alembic Importer、Geometry Cache
 
 ■ 使う
@@ -28,6 +28,7 @@ Unreal にある完成モデルに、骨の動きだけを割り当てること�
      - 書き出す物: 「メッシュも書き出す」か「骨の動きだけ (Unreal の完成モデルに割り当てる)」
      - 「カメラも書き出す」を ON にすると、選んだカメラもシーケンスに入る
      - 「BG・小物も書き出す」「Dummy Effect Maker のエフェクトも書き出す」は初めから ON。一覧で選んだ物がシーケンスに入る
+     - 動く BG は FBX (Unreal で動きを編集できる) か Alembic (再生だけ) を選べる。FBX にできない物は自動で Alembic になる
   2. Unreal: 「ツール → Python スクリプトを実行...」で、書き出し先にできた import_hik_to_unreal.py を選ぶ
      - 「骨の動きだけ」の時は、キャラクターごとに完成モデルを選ぶ画面が出る
   3. レベルシーケンスができて開く

@@ -15,16 +15,17 @@
 
 必要なプラグイン (どれも Unreal Engine に入っている): Python Editor Script Plugin、Sequencer Scripting、
 Control Rig、Interchange (Interchange Editor・Interchange Framework)、IK Rig。
-動く BG か Dummy Effect Maker のエフェクトも書き出した時は、Alembic Importer と Geometry Cache も。
+Dummy Effect Maker のエフェクトか、Alembic の動く BG も書き出した時は、Alembic Importer と Geometry Cache も。
 
 できる物 (/Game/HIKCharacters/<書き出しフォルダの名前>/):
     <キャラクター>/              スケルタル メッシュ・スケルトン・マテリアル
     Background/<BG>/            動かない BG のスタティック メッシュ・マテリアル
+    MovingBackground/<BG>/      動く BG (FBX) のスケルタル メッシュ・スケルトン・マテリアル
     LS_<フォルダの名前>          レベルシーケンス (キャラクター全員と、書き出したカメラ・BG・エフェクトがスポーナブルで入っている)
-    LS_<フォルダの名前>_Anim/    そのシーケンスが使うアニメーション (Cache/ は、動く BG とエフェクトのジオメトリ キャッシュ)
+    LS_<フォルダの名前>_Anim/    そのシーケンスが使うアニメーション (Cache/ は、エフェクトと Alembic の動く BG のジオメトリ キャッシュ)
 
 もう一度読み込むと、レベルシーケンスとアニメーションは _002, _003 ... と別に作る (Unreal で編集したシーケンスは変わらない)。
-キャラクターと動かない BG のメッシュは共通で、新しい内容に置き換わる。
+キャラクターと、FBX の BG のメッシュは共通で、新しい内容に置き換わる。
 """
 from __future__ import print_function
 
@@ -39,12 +40,13 @@ try:
 except ImportError:      # 計算の関数だけを Unreal の外で確かめる時
     unreal = None
 
-FORMAT_VERSION = 4
+FORMAT_VERSION = 5
 PROXY_SUFFIX = "_hikProxy"       # maya_export.py と同じ
 MANIFEST = "hik_characters.json"
 CONTENT_ROOT = "/Game/HIKCharacters"
 EDIT_MODES = ("fk", "layered", "none")
 CACHE_IMPORTER = "import_DFX_to_unreal.py"      # 書き出し先の cache/ にある (Dummy Effect Maker の読み込みスクリプトと同じ物)
+EXACT_COMPRESSION = "/Engine/Animation/DefaultRecorderBoneCompression"
 BG_MATERIAL = "M_HIKBackground"                  # 動く BG のマテリアルの親 (ライティングあり)
 TITLE = u"HumanIK → Unreal Engine"
 REQUIRED = (("LevelSequenceEditorBlueprintLibrary", u"Sequencer Scripting"),
@@ -511,7 +513,7 @@ def fix_materials(mesh, materials, folder):
 
 def show_both_sides(mesh, folder):
     """読み込んだマテリアルを両面にする (Maya のビューと同じく、壁や地面が裏からも見える)。"""
-    for slot in mesh.static_materials:
+    for slot in mesh.static_materials if isinstance(mesh, unreal.StaticMesh) else mesh.materials:
         material = slot.material_interface
         if isinstance(material, unreal.MaterialInstanceConstant) and material.get_path_name().startswith(folder + "/"):
             overrides = material.get_editor_property("base_property_overrides")
@@ -534,7 +536,7 @@ def load_cache_importer(folder):
     spec.loader.exec_module(module)
     missing = module.missing_plugins(unreal)
     if missing:
-        raise ImportError_(u"動く BG とエフェクトの読み込みに、次のプラグインが要ります: %s\n「編集 → プラグイン」で有効にして、"
+        raise ImportError_(u"エフェクトと Alembic の動く BG の読み込みに、次のプラグインが要ります: %s\n「編集 → プラグイン」で有効にして、"
                            u"エディタを再起動してください" % u"、".join(missing))
     return module
 
@@ -816,7 +818,7 @@ def import_characters(manifest_path, edit_mode=None, content_root=CONTENT_ROOT, 
     cache_folder = os.path.join(folder, caches["base"]) if caches else None
     dfx = load_cache_importer(cache_folder) if caches else None
     errors = (ImportError_, dfx.ImportError_) if dfx else ImportError_
-    with unreal.ScopedSlowTask(len(characters) * 2 + 1 + len(backgrounds) + len(effects), u"HumanIK のキャラクターを読み込み中") as task:
+    with unreal.ScopedSlowTask(len(characters) * 2 + 1 + len(backgrounds) * 2 + len(effects), u"HumanIK のキャラクターを読み込み中") as task:
         task.make_dialog(False)
         assets = unreal.EditorAssetLibrary
         sequence_name = free_name("LS_" + shot, lambda n: assets.does_asset_exist("%s/%s" % (destination, n))
@@ -845,13 +847,32 @@ def import_characters(manifest_path, edit_mode=None, content_root=CONTENT_ROOT, 
                 continue
             result["methods"][name] = method
             loaded.append((name, mesh, animation))
+        moving = []
+        for item in [b for b in backgrounds if b.get("rig")]:      # 動く BG (FBX): キャラクターと同じように入れる
+            name = item["name"]
+            task.enter_progress_frame(1, u"BG: %s" % name)
+            place = "%s/MovingBackground/%s" % (destination, name)
+            try:
+                mesh, animation = import_fbx(os.path.join(folder, *item["file"].split("/")), place,
+                                             animation_folder + "/MovingBackground", frames)
+            except ImportError_ as e:
+                result["warnings"].append(u"%s: %s" % (name, e))
+                continue
+            # 既定の圧縮は、大きい物だと端が 1 ミリほどずれる。骨は少ないので、劣化の無い設定にする
+            exact = unreal.load_asset(EXACT_COMPRESSION)
+            if exact:
+                animation.set_editor_property("bone_compression_settings", exact)
+                unreal.EditorAssetLibrary.save_loaded_asset(animation)
+            fix_materials(mesh, item.get("materials"), place)
+            show_both_sides(mesh, place)
+            moving.append((name, mesh, animation))
         if not loaded:
             raise ImportError_(u"読み込めたキャラクターがありません\n" + u"\n".join(result["warnings"]))
         task.enter_progress_frame(1, u"レベルシーケンス")
         sequence = make_sequence(destination, sequence_name, start, end, float(data["time"]["fps"]))
         result["sequence"] = sequence
         bindings = [(name, mesh, animation, add_character(sequence, name, mesh, animation, start, end))
-                    for name, mesh, animation in loaded]
+                    for name, mesh, animation in loaded + moving]
         # ベイクは、シーケンサーで開いているシーケンスに対して行われる (スポーナブルが出ている必要もある)
         editor = unreal.LevelSequenceEditorBlueprintLibrary
         editor.open_level_sequence(sequence)
@@ -861,14 +882,17 @@ def import_characters(manifest_path, edit_mode=None, content_root=CONTENT_ROOT, 
             if not result["cameras"]:      # 初めの 1 台を、カメラ カットにする
                 add_camera_cut(sequence, binding, start, end)
             result["cameras"][camera["name"]] = binding
-        for name, mesh, animation, binding in bindings:
+        for index, (name, mesh, animation, binding) in enumerate(bindings):
             task.enter_progress_frame(1, u"編集用のリグ: %s" % name)
             if mode != "none" and not add_edit_rig(sequence, binding, mode):
                 result["warnings"].append(u"%s: 編集用のリグを作れませんでした (動きはアニメーションのトラックに入っています)" % name)
-            result["characters"][name] = {"mesh": mesh, "animation": animation, "binding": binding}
+            if index < len(loaded):
+                result["characters"][name] = {"mesh": mesh, "animation": animation, "binding": binding}
+            else:
+                result["backgrounds"][name] = {"asset": mesh, "animation": animation, "binding": binding}
         # BG とエフェクトは、リグを作った後に入れる (ベイクが全フレームを再生するので、先に入れると遅くなる)
         textures = {}
-        for item, effect in [(b, False) for b in backgrounds] + [(e, True) for e in effects]:
+        for item, effect in [(b, False) for b in backgrounds if not b.get("rig")] + [(e, True) for e in effects]:
             name = item["name"]
             task.enter_progress_frame(1, u"%s: %s" % (u"エフェクト" if effect else u"BG", name))
             try:

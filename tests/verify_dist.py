@@ -221,9 +221,12 @@ def run_maya_hik_to_unreal(tmp):
     cmds.setKeyframe("crate", attribute="translateX", time=3, value=50)
     for content in ("mesh", "anim"):
         maya_export.export_characters(folder, start=1, end=3, content=content, backgrounds=maya_export.find_backgrounds())
-    check("HumanIK → Unreal: BG も書き出せる (動かない物は FBX、動く物は Alembic)",
-          os.path.isfile(os.path.join(folder, "bg", "wall.fbx"))
-          and os.path.isfile(os.path.join(folder, "cache", "scene_models", "crate.abc"))
+    check("HumanIK → Unreal: BG も書き出せる (動く物も FBX)", all(
+        os.path.isfile(os.path.join(folder, "bg", name)) for name in ("wall.fbx", "crate.fbx"))
+          and not os.path.isdir(os.path.join(folder, "cache")))
+    maya_export.export_characters(folder, start=1, end=3, backgrounds=["crate"], moving_format="alembic")
+    check("HumanIK → Unreal: 動く BG を Alembic でも書き出せる",
+          os.path.isfile(os.path.join(folder, "cache", "scene_models", "crate.abc"))
           and os.path.isfile(os.path.join(folder, "cache", "import_DFX_to_unreal.py")))
     check("HumanIK → Unreal: 入れたツールで書き出せて、Unreal 用のスクリプトも付く",
           set(os.listdir(folder)) >= set(("distChar.fbx", "distChar_ref.fbx", "hik_characters.json",

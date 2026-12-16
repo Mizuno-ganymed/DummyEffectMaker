@@ -11,8 +11,8 @@
 書き出し先にできる物:
     <キャラクター>.fbx     キャラクターごと (毎フレームにベイクした動き + スケルトン。「メッシュも」ならメッシュも)
     <キャラクター>_ref.fbx 「骨の動きだけ」の時: 基準のポーズ (HumanIK の T ポーズ) の骨格。Unreal の完成モデルへ動きを移す時に使う
-    bg/<BG>.fbx            動かない BG (選んだ時。グループごと)
-    cache/                 動く BG と Dummy Effect Maker のエフェクト (選んだ時。形と動きの Alembic・テクスチャ・読み込みの部品)
+    bg/<BG>.fbx            BG (選んだ時。グループごと。動く物は、部品ごとの骨に動きを移した物)
+    cache/                 Dummy Effect Maker のエフェクトと、FBX にできない動く BG (形と動きの Alembic・テクスチャ・読み込みの部品)
     hik_characters.json    フレーム範囲・fps・キャラクター・BG・エフェクトの一覧・カメラ (位置・向き・焦点距離を毎フレーム) (Unreal 側のスクリプトが読む)
     import_hik_to_unreal.py  Unreal Engine の中で動かす読み込みスクリプト
 
@@ -31,7 +31,7 @@ import webbrowser
 from maya import cmds, mel
 import maya.api.OpenMaya as om
 
-FORMAT_VERSION = 4
+FORMAT_VERSION = 5
 MANIFEST = "hik_characters.json"
 IMPORTER = "import_hik_to_unreal.py"
 MANUAL = "manual.html"
@@ -40,8 +40,8 @@ TAIL = 2      # 終わりに足すフレーム数。Unreal はアニメーショ
 PROXY_SUFFIX = "_hikProxy"
 REF_SUFFIX = "_ref"
 REF_NAMESPACE = "hikRefTemp"
-BG_FOLDER = "bg"             # 動かない BG の FBX
-CACHE_FOLDER = "cache"       # 動く BG とエフェクトの Alembic
+BG_FOLDER = "bg"             # BG の FBX
+CACHE_FOLDER = "cache"       # エフェクトと、動く BG の Alembic
 EFFECT_TYPE_ATTR = "dfxEffectType"      # Dummy Effect Maker のエフェクトの印 (ルートに付いている)
 EFFECT_OWNED_ATTR = "dfxOwned"          # エフェクトが作ったノード (ルートの外の物も)
 NOT_EFFECTS = ("composition_guide",)    # 画面で見るだけの物 (前の版の構図ガイド)
@@ -50,6 +50,10 @@ CONTENTS = (("mesh", u"メッシュも書き出す"),
 EDIT_MODES = (("fk", u"全部のボーンにキー (FK Control Rig にベイク)"),
               ("layered", u"元の動き + 調整用レイヤー (FK Control Rig)"),
               ("none", u"編集用のリグは作らない"))
+
+
+MOVING_FORMATS = (("fbx", u"FBX (Unreal で動きを編集できる)"),
+                  ("alembic", u"Alembic (再生だけ。変形もそのまま)"))
 
 
 class ExportError(Exception):
@@ -451,6 +455,293 @@ def _export_caches(folder, moving, effects, blocked, start, end):
         cmds.file(modified=modified)
 
 
+# ================================================================ 動く BG を FBX にする (部品ごとの骨に動きを移す)
+class _NotRigid(Exception):
+    """骨の動きでは表せない (Alembic にする)。"""
+
+
+def _split(matrix, pivot, last=None, mirrored=False):
+    """ワールド行列 → (回転と位置だけの行列, 3 軸の大きさ)。大きさ 0 の軸は、残りの軸か last (前の行列) から決める。
+
+    位置はピボットの場所 (フリーズした物でも、Unreal のコントロールが物のそばに出る)。
+    """
+    axes = [om.MVector(*[matrix.getElement(r, c) for c in range(3)]) for r in range(3)]
+    size = [a.length() for a in axes]
+    sign = -1.0 if (axes[0] ^ axes[1]) * axes[2] < 0 else 1.0      # 鏡に写した物
+    flat = [i for i, s in enumerate(size) if s <= 1e-9]
+    if len(flat) == 1 and last is not None:      # 1 軸だけつぶれている: 残りの 2 軸に直角
+        sign = -1.0 if mirrored else 1.0
+        i, j = (flat[0] + 1) % 3, (flat[0] + 2) % 3
+        axes[i], axes[j] = axes[i] * (sign / size[i]), axes[j] * (sign / size[j])
+        axes[flat[0]] = (axes[i] ^ axes[j]).normal()
+        x, y, z = axes
+    elif not flat:
+        x = axes[0] * (sign / size[0])
+        y = axes[1] * (sign / size[1])
+        y = (y - x * (x * y)).normal()
+        z = x ^ y
+    elif last is None:
+        raise _NotRigid(u"大きさが 0")
+    else:
+        x, y, z = [om.MVector(*[last.getElement(r, c) for c in range(3)]) for r in range(3)]
+    place = pivot * matrix
+    rigid = om.MMatrix([x.x, x.y, x.z, 0, y.x, y.y, y.z, 0, z.x, z.y, z.z, 0, place.x, place.y, place.z, 1])
+    return rigid, [s * sign for s in size]
+
+
+def _dag(path):
+    return om.MSelectionList().add(path).getDagPath(0)
+
+
+def _mesh_shape(path):
+    return cmds.listRelatives(path, shapes=True, noIntermediate=True, fullPath=True, type="mesh")[0]
+
+
+def _raw_points(shape):
+    """頂点の位置 (ローカル) をそのままのバイト列で (前のフレームと同じかを早く比べるため)。"""
+    import ctypes
+    import maya.OpenMaya as old      # getRawPoints は古い方の API にだけある
+    selection, path = old.MSelectionList(), old.MDagPath()
+    selection.add(shape)
+    selection.getDagPath(0, path)
+    mesh = old.MFnMesh(path)
+    return ctypes.string_at(int(mesh.getRawPoints()), mesh.numVertices() * 12)
+
+
+class _MovingBackground(object):
+    """動く BG 1 つ分。frames で sample を呼んだ後、build で仮の骨とメッシュを作る (元の物は触らない)。"""
+
+    def __init__(self, node, name, meshes):
+        self.node, self.name = node, name
+        self.parts = []      # 表示されているメッシュ
+        for path in sorted(meshes):
+            shape = _mesh_shape(path)
+            skins = cmds.ls(cmds.listHistory(shape, pruneDagObjects=True) or [], type="skinCluster") or []
+            influences = [_long(j) for j in cmds.skinCluster(skins[0], query=True, influence=True) or []] if len(skins) == 1 else []
+            switches = [p + ".visibility" for p in [shape, path] + _parents(path)
+                        if cmds.listConnections(p + ".visibility", source=True, destination=False)]
+            self.parts.append({"path": path, "shape": shape, "skin": skins[0] if influences else None,
+                               "influences": influences, "switches": switches, "shown": set(), "raw": None, "deforms": False})
+        self.matrices, self.pivots = {}, {}
+        for path in [node] + [p for part in self.parts for p in [part["path"]] + part["influences"]]:
+            for p in [path] + [a for a in _parents(path) if a.startswith(node + "|")]:
+                if p not in self.matrices:
+                    self.matrices[p] = []
+                    self.pivots[p] = om.MFnTransform(_dag(p)).rotatePivot(om.MSpace.kTransform)
+        self.paths = dict((p, _dag(p)) for p in self.matrices)
+        self.joints, self.meshes = [], []
+
+    def sample(self, inside):
+        """今のフレームを調べる。inside は、フレーム範囲の中か (後ろに足した余分なフレームではないか)。"""
+        for path, dag in self.paths.items():
+            self.matrices[path].append(om.MMatrix(dag.inclusiveMatrix()))
+        for part in self.parts:
+            if inside:
+                part["shown"].add(all(cmds.getAttr(s) for s in part["switches"]))
+            if not part["deforms"]:
+                raw = _raw_points(part["shape"])
+                part["deforms"] = part["raw"] is not None and raw != part["raw"]
+                part["raw"] = raw
+
+    def _joint(self, path, name, parent, options):
+        """path の動きを写した骨を作る。戻り値は {"joint", "rest", "ref", "rigid", "scale"}。"""
+        matrices, pivot = self.matrices[path], self.pivots[path]
+        volumes = [abs(m.det3x3()) for m in matrices]
+        ref = 0 if volumes[0] >= max(volumes) * 0.25 else volumes.index(max(volumes))      # 形を決めるフレーム (大きさ 0 を避ける)
+        rest, base = _split(options.get("bind") or matrices[ref], pivot)
+        last, rigid, scale = _split(matrices[ref], pivot)[0], [], []
+        mirrored = matrices[ref].det3x3() < 0
+        for matrix in matrices:
+            last, size = _split(matrix, pivot, last, mirrored)
+            rigid.append(last)
+            scale.append([a / b for a, b in zip(size, base)])
+        joint = _long(cmds.createNode("joint", name=":%s:%s" % (REF_NAMESPACE, name), skipSelect=True,
+                                      **({"parent": parent["joint"]} if parent else {})))
+        cmds.setAttr(joint + ".segmentScaleCompensate", False)
+        cmds.xform(joint, worldSpace=True, matrix=list(rest))
+        self.joints.append(joint)
+        return {"joint": joint, "rest": rest, "ref": ref, "rigid": rigid, "scale": scale, "parent": parent,
+                "resized": max(abs(v - 1.0) for row in scale for v in row) > 1e-5}
+
+    def _copy_mesh(self, part, data, matrix):
+        """メッシュの写しをワールドの位置で作る。戻り値はトランスフォーム。"""
+        transform = _long(cmds.createNode("transform", name=":%s:%s_geo" % (REF_NAMESPACE, self.names[part["path"]]), skipSelect=True))
+        self.meshes.append(transform)
+        om.MFnMesh().copy(data, om.MSelectionList().add(transform).getDependNode(0))
+        shape = _mesh_shape(transform)
+        flipped = matrix.det3x3() < 0
+        if flipped:
+            cmds.polyNormal(shape, normalMode=0, userNormalMode=1, constructionHistory=False)
+        mesh = om.MFnMesh(_dag(shape))
+        normals = None
+        if any(mesh.isNormalLocked(i) for i in range(mesh.numNormals)):
+            turn = matrix.inverse().transpose()
+            table = [(om.MVector(n) * turn).normal() * (-1.0 if flipped else 1.0) for n in mesh.getNormals()]
+            counts, ids = mesh.getNormalIds()
+            normals = ([table[i] for i in ids], [f for f, c in enumerate(counts) for _ in range(c)], mesh.getVertices()[1])
+        mesh.setPoints(om.MPointArray([p * matrix for p in mesh.getPoints()]))
+        if normals:
+            mesh.setFaceVertexNormals(*normals)
+        mesh.updateSurface()
+        source = _dag(part["shape"])
+        shaders, faces = om.MFnMesh(source).getConnectedShaders(source.instanceNumber())
+        groups = [om.MFnDependencyNode(s).name() for s in shaders] or ["initialShadingGroup"]
+        if len(groups) == 1:
+            cmds.sets(shape, edit=True, forceElement=groups[0])
+        else:
+            for index, group in enumerate(groups):
+                mine = ["%s.f[%d]" % (transform, i) for i, g in enumerate(faces) if g == index]
+                if mine:
+                    cmds.sets(mine, edit=True, forceElement=group)
+        return transform
+
+    def build(self):
+        """仮の骨とメッシュを作る。骨で表せなければ _NotRigid。"""
+        import maya.api.OpenMayaAnim as oma
+        for part in self.parts:
+            if len(part["shown"]) > 1:
+                raise _NotRigid(u"途中で表示が切り替わる")
+            if part["deforms"] and not part["skin"]:
+                raise _NotRigid(u"形が変わる")
+        parts = [p for p in self.parts if True in p["shown"]]
+        if not parts:
+            raise _NotRigid(u"表示されていない")
+        needed, binds = set([self.node]), {}
+        for part in parts:
+            ends = [part["path"]]
+            if part["deforms"]:
+                ends = part["influences"]
+                skin = oma.MFnSkinCluster(om.MSelectionList().add(part["skin"]).getDependNode(0))
+                for path in skin.influenceObjects():
+                    index = skin.indexForInfluenceObject(path)
+                    binds.setdefault(path.fullPathName(), om.MMatrix(
+                        cmds.getAttr("%s.bindPreMatrix[%d]" % (part["skin"], index))).inverse())
+            for path in ends:
+                needed.update([path] + [a for a in _parents(path) if a in self.matrices])
+        used, self.names, made = set(), {}, {}
+        for path in sorted(needed | set(p["path"] for p in parts), key=lambda p: (p != self.node, p.count("|"), p)):
+            self.names[path] = self.name if path == self.node else _unique_name(path, used | set([self.name.lower()]))
+            used.add(self.names[path].lower())
+        for path in sorted(needed, key=lambda p: (p != self.node, p.count("|"), p)):
+            parent = next((made[a] for a in _parents(path) if a in made), made.get(self.node))
+            made[path] = self._joint(path, self.names[path], parent, {"bind": binds.get(path)})
+        leaves = {}
+
+        def leaf(path):
+            """path の形を付ける骨。大きさが変わる物は先の骨に分ける (Unreal では、親の大きさが子の位置をゆがめるため)。"""
+            bone = made[path]
+            if path not in leaves:
+                if bone["resized"] and any(b["parent"] is bone for b in made.values()):
+                    leaves[path] = self._joint(path, self.names[path] + "_size", bone, {"bind": binds.get(path)})
+                else:
+                    leaves[path] = bone
+                leaves[path]["sized"] = True
+            return leaves[path]
+
+        for part in parts:
+            if part["deforms"]:
+                skin = oma.MFnSkinCluster(om.MSelectionList().add(part["skin"]).getDependNode(0))
+                source = _dag(part["shape"])
+                plug = "%s.input[%d].inputGeometry" % (part["skin"], skin.indexForOutputShape(source.node()))
+                data = om.MSelectionList().add(plug).getPlug(0).asMObject()
+                count = om.MFnMesh(source).numVertices
+                if om.MFnMesh(data).numVertices != count:
+                    raise _NotRigid(u"形が変わる")
+                component = om.MFnSingleIndexedComponent()
+                vertices = component.create(om.MFn.kMeshVertComponent)
+                component.setCompleteData(count)
+                weights, width = skin.getWeights(source, vertices)
+                bones = [leaf(p.fullPathName()) for p in skin.influenceObjects()]
+                copied = self._copy_mesh(part, data, om.MMatrix(cmds.getAttr(part["skin"] + ".geomMatrix")))
+            else:
+                bones = [leaf(part["path"])]
+                data = om.MSelectionList().add(part["shape"] + ".outMesh").getPlug(0).asMObject()
+                copied = self._copy_mesh(part, data, self.matrices[part["path"]][bones[0]["ref"]])
+            cluster = cmds.skinCluster([b["joint"] for b in bones], copied, toSelectedBones=True,
+                                       maximumInfluences=max(1, len(bones)), obeyMaxInfluences=False)[0]
+            if part["deforms"]:
+                mine = oma.MFnSkinCluster(om.MSelectionList().add(cluster).getDependNode(0))
+                order = [p.fullPathName() for p in mine.influenceObjects()]
+                mine.setWeights(_dag(_mesh_shape(copied)), vertices,
+                                om.MIntArray([order.index(b["joint"]) for b in bones]), weights, False)
+            part["copy"] = _mesh_shape(copied)
+        self.shown = parts
+        self.bones = list(made.values()) + [b for b in leaves.values() if b not in made.values()]
+
+    def animate(self, first):
+        """骨に毎フレームのキーを打つ。"""
+        import maya.api.OpenMayaAnim as oma
+        for bone in self.bones:
+            node = om.MSelectionList().add(bone["joint"]).getDependNode(0)
+            columns, last = dict((a, []) for a in ("tx", "ty", "tz", "rx", "ry", "rz", "sx", "sy", "sz")), None
+            for i, matrix in enumerate(bone["rigid"]):
+                local = om.MTransformationMatrix(matrix * bone["parent"]["rigid"][i].inverse() if bone["parent"] else matrix)
+                place, turn = local.translation(om.MSpace.kTransform), local.rotation()
+                turn = turn if last is None else turn.closestSolution(last)
+                last = turn
+                size = bone["scale"][i] if bone.get("sized") else (1.0, 1.0, 1.0)
+                for kind, values in (("t", place), ("r", (turn.x, turn.y, turn.z)), ("s", size)):
+                    for axis, value in zip("xyz", values):
+                        columns[kind + axis].append(value)
+            times = om.MTimeArray([om.MTime(first + i, om.MTime.uiUnit()) for i in range(len(bone["rigid"]))])
+            for name, values in columns.items():
+                plug = om.MFnDependencyNode(node).findPlug(name, False)
+                if max(values) - min(values) < 1e-9:
+                    plug.setDouble(values[0])
+                else:
+                    curve = oma.MFnAnimCurve()
+                    curve.create(plug)
+                    curve.addKeys(times, values)
+
+    def error(self):
+        """今のフレームの、元の形とのずれ (許せる量に対する比)。"""
+        worst = 0.0
+        for part in self.shown:
+            mine, real = [om.MFnMesh(_dag(s)).getPoints(om.MSpace.kWorld) for s in (part["copy"], part["shape"])]
+            box = om.MBoundingBox()
+            picked = range(0, len(real), max(1, len(real) // 2000))
+            for i in picked:
+                box.expand(real[i])
+            allowed = max(0.01, max(box.width, box.height, box.depth) * 1e-4)
+            worst = max([worst] + [(mine[i] - real[i]).length() / allowed for i in picked])
+        return worst
+
+
+def _export_moving(folder, rows, table, start, end):
+    """動く BG を FBX に書き出す。rows は [(ノード, JSON の行)]。戻り値は、FBX にできなかった物 {ノード: 理由}。"""
+    last, failed, ready = end + TAIL, {}, []
+    items = [_MovingBackground(node, row["name"], table[node]) for node, row in rows]
+    for frame in range(start, last + 1):
+        cmds.currentTime(frame)
+        for item in items:
+            item.sample(frame <= end)
+    if not cmds.namespace(exists=":" + REF_NAMESPACE):
+        cmds.namespace(add=":" + REF_NAMESPACE)
+    cmds.namespace(set=":" + REF_NAMESPACE)      # 一時的なノードを全部ここに入れて、後でまとめて消す
+    for item in items:
+        try:
+            item.build()
+            item.animate(start)
+            ready.append(item)
+        except _NotRigid as e:
+            failed[item.node] = u"%s" % e
+    for frame in sorted(set(start + (end - start) * i // 8 for i in range(9))):
+        cmds.currentTime(frame)
+        for item in ready:
+            if item.node not in failed and item.error() > 1.0:
+                failed[item.node] = u"形が変わる・ゆがむ"
+    cmds.namespace(set=":")
+    for name in ("BakeComplexAnimation", "Skins"):
+        _fbx("FBXExport%s -v true" % name)
+    for item in ready:
+        if item.node not in failed:
+            row = dict(rows)[item.node]
+            row["file"], row["rig"] = "%s/%s.fbx" % (BG_FOLDER, item.name), True
+            row["materials"] = material_colors([p["path"] for p in item.shown])
+            _export_fbx(os.path.join(folder, BG_FOLDER, item.name + ".fbx"), item.joints + item.meshes)
+    return failed
+
+
 # ================================================================ カメラ
 def find_cameras():
     """書き出せるカメラ [トランスフォーム]。作ったカメラが先、Maya に最初からある persp が最後。平行投影は入れない。"""
@@ -584,7 +875,7 @@ def frame_range():
 
 def export_characters(folder, characters=None, start=None, end=None, edit_mode="fk", include_hidden=False,
                       textures=True, progress=None, content="mesh", cameras=None,
-                      backgrounds=None, effects=None):
+                      backgrounds=None, effects=None, moving_format="fbx"):
     """HumanIK のキャラクターを書き出す。
 
     characters      HIKCharacterNode の名前の一覧。None なら全部
@@ -595,6 +886,7 @@ def export_characters(folder, characters=None, start=None, end=None, edit_mode="
     content         "mesh" = メッシュも / "anim" = 骨の動きだけ (Unreal の完成モデルに割り当てる)
     cameras         一緒に書き出すカメラ (トランスフォーム) の一覧。None ならカメラは書き出さない。初めの 1 台がカメラ カットになる
     backgrounds     一緒に書き出す BG・小物 (find_backgrounds の中から)。None なら書き出さない
+    moving_format   動く BG の形式 ("fbx" / "alembic")。"fbx" でも、骨で表せない物 (変形・表示の切り替え) は Alembic にして知らせる
     effects         一緒に書き出す Dummy Effect Maker のエフェクト (find_effects の中から)。None なら書き出さない
     戻り値: {"manifest": JSON のパス, "characters": [...], "warnings": [...]}
     """
@@ -602,6 +894,8 @@ def export_characters(folder, characters=None, start=None, end=None, edit_mode="
         raise ExportError(u"edit_mode が正しくありません: %s" % edit_mode)
     if content not in [key for key, _ in CONTENTS]:
         raise ExportError(u"content が正しくありません: %s" % content)
+    if moving_format not in [key for key, _ in MOVING_FORMATS]:
+        raise ExportError(u"moving_format が正しくありません: %s" % moving_format)
     cameras = list(cameras or [])
     unknown = sorted(set(cameras) - set(find_cameras()))
     if unknown:
@@ -712,7 +1006,8 @@ def export_characters(folder, characters=None, start=None, end=None, edit_mode="
             bg_rows.append(row)
             if progress:
                 progress(len(bg_rows) - 1, len(backgrounds), node)
-            if not objects.is_static(cmds, node, table[node]):
+            # シェイプも渡す (トランスフォームだけだと、メッシュの変形が見えない)
+            if not objects.is_static(cmds, node, table[node] + [_mesh_shape(m) for m in table[node]]):
                 moving[node] = row
                 continue
             if not os.path.isdir(os.path.join(folder, BG_FOLDER)):
@@ -720,7 +1015,17 @@ def export_characters(folder, characters=None, start=None, end=None, edit_mode="
             row["file"] = "%s/%s.fbx" % (BG_FOLDER, name)
             row["materials"] = material_colors(table[node])
             _export_fbx(os.path.join(folder, BG_FOLDER, name + ".fbx"), table[node])
+        if moving and moving_format == "fbx":
+            if progress:
+                progress(0, 1, u"動く BG")
+            if not os.path.isdir(os.path.join(folder, BG_FOLDER)):
+                os.makedirs(os.path.join(folder, BG_FOLDER))
+            failed = _export_moving(folder, list(moving.items()), table, start, end)
+            for node, reason in sorted(failed.items()):
+                warnings.append(u"%s: FBX では表せないので、Alembic で書き出しました (%s)" % (cmds.ls(node)[0], reason))
+            moving = dict((node, row) for node, row in moving.items() if node in failed)
     finally:
+        cmds.namespace(set=":")
         if proxies:
             cmds.delete([p for p in proxies if cmds.objExists(p)])
         _remove_reference(reference)
@@ -899,6 +1204,11 @@ def show():
                         (u"Dummy Effect Maker のエフェクトも書き出す (選んだ物だけ)", find_effects)):
         check = cmds.checkBox(label=label, value=True)
         extras.append((check, cmds.textScrollList(allowMultiSelection=True, height=90), find))
+        if find is find_backgrounds:
+            moving = cmds.optionMenuGrp(label=u"動く BG", columnWidth2=(90, 300),
+                                        annotation=u"FBX で表せない物 (変形・表示の切り替え) は、自動で Alembic になります")
+            for _, text in MOVING_FORMATS:
+                cmds.menuItem(label=text)
 
     def fill_extras(*_):
         for check, box, find in extras:
@@ -935,7 +1245,8 @@ def show():
                 cmds.checkBox(hidden, query=True, value=True), cmds.checkBox(textures, query=True, value=True),
                 progress=lambda i, n, name: print(u"[HIK → Unreal] %d/%d %s" % (i + 1, n, name)),
                 content=CONTENTS[cmds.optionMenuGrp(kind, query=True, select=True) - 1][0], cameras=cameras,
-                backgrounds=chosen[0], effects=chosen[1])
+                backgrounds=chosen[0], effects=chosen[1],
+                moving_format=MOVING_FORMATS[cmds.optionMenuGrp(moving, query=True, select=True) - 1][0])
             message = u"キャラクター %d 体%sを書き出しました。\n\nUnreal Engine の「ツール → Python スクリプトを実行...」で、次のファイルを選んでください:\n%s" % (
                 len(result["characters"]), u"".join(
                     text % count for text, count in ((u"・カメラ %d 台", len(result["cameras"])),

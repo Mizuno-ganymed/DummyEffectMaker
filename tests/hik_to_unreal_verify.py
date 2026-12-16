@@ -9,7 +9,7 @@
    コントロールにキーを打って、その骨だけ変わることも確かめる
 4. 「骨の動きだけ」で書き出して、完成モデルに割り当てる。同じ骨格 → 位置が Maya と同じ。体型の違う同じ名前の骨格・
    Unreal 付属の Manny → 手足の向きと立ち位置が Maya と同じ。モデルなし → 仮のメッシュ
-5. BG (動かない物・動く物) と Dummy Effect Maker のエフェクトも、位置・大きさ・色の動きを Maya と比べる
+5. BG (動かない物・動く物。動く物は FBX と Alembic の両方) と Dummy Effect Maker のエフェクトも、位置・大きさ・色の動きを Maya と比べる
    (画面なしのエディタではワールドがティックせず、Control Rig のポーズが反映されない → 再生して測る)
 
 場所は環境変数 DFX_MAYAPY / DFX_UNREAL で変えられる。DFX_VERIFY_KEEP=1 で作業フォルダを残す。
@@ -36,7 +36,7 @@ RIGS = os.path.join(os.path.dirname(os.path.dirname(MAYAPY)), "Examples/Animatio
 START, END = 1001, 1025
 FRAMES = (1001, 1008, 1017, 1024, 1025)
 PLUGINS = ("PythonScriptPlugin", "SequencerScripting", "EditorScriptingUtilities", "ControlRig", "Interchange",
-           "InterchangeEditor", "IKRig", "GeometryCache", "AlembicImporter")
+           "InterchangeEditor", "IKRig", "GeometryCache", "AlembicImporter", "GeometryScripting")
 MANNEQUINS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(UNREAL)))),
                           "Templates/TemplateResources/High/Characters/Content/Mannequins")
 MANNY = "/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple"
@@ -203,6 +203,54 @@ def maya_part(work):
             cmds.setKeyframe(crate, attribute=attribute, time=END, value=b)
         material("crateMat", "lambert", "color", (0.1, 0.3, 0.8), [crate])
         cart = cmds.parent(cmds.polyCylinder(name="cart", radius=30, height=20, ch=False)[0], group, relative=True)[0]
+        # 部品のある小物: 動くグループ (ピボットがずれている) の中で、車輪は回り、鏡に写した箱と、大きさの変わる箱 (子つき)
+        car = cmds.group(empty=True, name="car")
+        cmds.setAttr(car + ".rotatePivot", 30, 0, 10)
+        cmds.setAttr(car + ".scale", 1.5, 1.5, 1.5)
+        for attribute, a, b in (("translateX", 300, 600), ("translateZ", -200, 100), ("rotateY", 0, 250)):
+            cmds.setKeyframe(car, attribute=attribute, time=START, value=a)
+            cmds.setKeyframe(car, attribute=attribute, time=END, value=b)
+        body = cmds.parent(cmds.polyCube(name="body", width=100, height=30, depth=50, ch=False)[0], car, relative=True)[0]
+        wheels = cmds.group(empty=True, name="wheels", parent=car)
+        for index, name in enumerate(("front", "back")):
+            holder = cmds.group(empty=True, name=name, parent=wheels)
+            cmds.setAttr(holder + ".translate", 40 - 80 * index, -15, 30)
+            wheel = cmds.parent(cmds.polyCube(name="wheelMesh", width=20, height=20, depth=5, ch=False)[0], holder, relative=True)[0]
+            wheel = "|car|wheels|%s|%s" % (name, wheel.split("|")[-1])
+            cmds.setKeyframe(wheel, attribute="rotateZ", time=START, value=0)
+            cmds.setKeyframe(wheel, attribute="rotateZ", time=END, value=-900)
+        mirror = cmds.parent(cmds.polyCube(name="mirrored", width=20, height=10, depth=10, ch=False)[0], car, relative=True)[0]
+        cmds.setAttr(mirror + ".translate", -20, 20, 0)
+        cmds.setAttr(mirror + ".scaleX", -2)
+        cmds.polyNormalPerVertex(mirror, freezeNormal=True)
+        grow = cmds.parent(cmds.polyCube(name="grow", width=10, height=10, depth=10, ch=False)[0], car, relative=True)[0]
+        cmds.setAttr(grow + ".translate", 0, 30, 0)
+        cmds.setKeyframe(grow, attribute="scaleY", time=START, value=0)      # 大きさ 0 から出てくる
+        cmds.setKeyframe(grow, attribute="scaleY", time=END, value=4)
+        rider = cmds.parent(cmds.polyCube(name="rider", width=6, height=2, depth=6, ch=False)[0], grow, relative=True)[0]
+        cmds.setAttr(rider + ".translateY", 6)
+        red = material("carRed", "lambert", "color", (0.8, 0.05, 0.05), [body])
+        cmds.sets(["|car|body.f[0:2]"], edit=True, forceElement="crateMatSG")      # 面ごとに違うマテリアル
+        # スキニングした物 (骨が曲がる)・波打つ物・途中で消える物
+        rope = cmds.polyCylinder(name="rope", radius=6, height=200, sy=12, ch=False)[0]
+        ropes = cmds.group(rope, name="ropes")
+        cmds.setAttr(ropes + ".translate", -400, 100, 200)
+        cmds.select(clear=True)
+        links = [cmds.joint(name="link%d" % i, position=(-400, 100 * i, 200)) for i in range(3)]
+        cmds.skinCluster(links, rope, toSelectedBones=True, maximumInfluences=3)
+        for link, value in zip(links, (10, 35, 50)):
+            cmds.setKeyframe(link, attribute="rotateZ", time=START, value=0)
+            cmds.setKeyframe(link, attribute="rotateZ", time=END, value=value)
+        flag = cmds.polyPlane(name="flag", width=100, height=100, sx=8, sy=8, ch=False)[0]
+        cmds.setAttr(flag + ".translate", 500, 200, 300)
+        wave = cmds.nonLinear(flag, type="sine")[0]
+        cmds.setAttr(wave + ".amplitude", 0.1)
+        cmds.setKeyframe(wave, attribute="offset", time=START, value=0)
+        cmds.setKeyframe(wave, attribute="offset", time=END, value=2)
+        blink = cmds.polyCube(name="blink", width=30, height=30, depth=30, ch=False)[0]
+        cmds.setAttr(blink + ".translate", -100, 300, 300)
+        cmds.setKeyframe(blink, attribute="visibility", time=START, value=1)
+        cmds.setKeyframe(blink, attribute="visibility", time=START + 12, value=0)
         # エフェクト: 霧 (BG のグループの中)・きのこ雲 (色と不透明度が変わる)・骨に付けた雨
         from dummy_effect_maker.core import ToolContext, execute
         from dummy_effect_maker.core import host as host_mod
@@ -225,7 +273,7 @@ def maya_part(work):
         fog = cmds.ls(cmds.parent(fog, stage)[0])[0]
         listed = ex.find_backgrounds()
         check(u"Maya: BG の一覧 (キャラクター・エフェクト・隠した物は入らない。キャラクターと同じグループの物は単独で)",
-              listed == ["cart", "crate", "stage"], listed)
+              listed == ["blink", "car", "cart", "crate", "flag", "ropes", "stage"], listed)
         check(u"Maya: エフェクトの一覧", ex.find_effects() == sorted([rain, blast, fog]), (ex.find_effects(), rain, blast, fog))
 
         def bounds(meshes):
@@ -250,12 +298,15 @@ def maya_part(work):
         before = set(cmds.ls(long=True))
         folder = os.path.join(work, u"ショット_cut010")
         result = ex.export_characters(folder, cameras=["shotCam", "sideCam"], backgrounds=listed, effects=ex.find_effects())
+        alembic = ex.export_characters(os.path.join(work, "alembic", os.path.basename(folder)), [dummy],
+                                       backgrounds=["crate", "cart", "stage"], moving_format="alembic")
         anim = ex.export_characters(os.path.join(work, "anim", os.path.basename(folder)), content="anim")
         after = set(cmds.ls(long=True))
         check(u"Maya: シーンを変えない (ノード・選択・時刻・変更あり)", before == after
               and cmds.ls(selection=True) == [dummy] and cmds.currentTime(query=True) == 1010
               and not cmds.file(query=True, modified=True), list(before ^ after)[:8])
-        check(u"Maya: 警告は、メッシュの無いキャラクターの 1 件だけ", len(result["warnings"]) == 1, result["warnings"])
+        check(u"Maya: 警告は、メッシュの無いキャラクターと、FBX にできない動く BG 2 つだけ", len(result["warnings"]) == 3
+              and [w.split(":")[0] for w in result["warnings"][1:]] == ["blink", "flag"], result["warnings"])
         check(u"Maya: FBX が 4 つ", len(result["characters"]) == 4
               and all(os.path.getsize(os.path.join(folder, c["file"])) > 10000 for c in result["characters"]),
               sorted(os.listdir(folder)))
@@ -272,17 +323,33 @@ def maya_part(work):
                                         for j in ex.skeleton_joints(item["root"]))
             expect["positions"][character["name"]] = rows
         expect["cameras"] = dict((c, camera_truth(c, FRAMES)) for c in ("shotCam", "sideCam"))
-        check(u"Maya: 動かない BG は FBX、動く BG は Alembic", [("file" in b, "model" in b) for b in result["backgrounds"]]
-              == [(False, True), (False, True), (True, False)] and len(result["effects"]) == 3
+        kinds = lambda r: dict((b["name"], "rig" if b.get("rig") else "fbx" if "file" in b else "alembic") for b in r["backgrounds"])
+        check(u"Maya: 動く BG は FBX。形が変わる物・途中で消える物は Alembic", kinds(result) == {
+            "blink": "alembic", "flag": "alembic", "car": "rig", "cart": "rig", "crate": "rig", "ropes": "rig", "stage": "fbx"},
+              kinds(result))
+        check(u"Maya: Alembic を選ぶと、動く BG は全部 Alembic", kinds(alembic) == {
+            "cart": "alembic", "crate": "alembic", "stage": "fbx"} and len(alembic["warnings"]) == 1, (kinds(alembic), alembic["warnings"]))
+        check(u"Maya: エフェクト 3 つ・骨の動きだけの方には入らない", len(result["effects"]) == 3
               and not anim["backgrounds"] and not anim["effects"], result["backgrounds"])
         expect["boxes"] = {}
         for frame in sorted(set(FRAMES) | set(f + 1 for f in FRAMES)):
             cmds.currentTime(frame)
-            for name, root in (("stage", "|stage"), ("crate", "|crate"), ("cart", "|moverGrp|cart"), (blast, "|" + blast),
+            for name, root in (("stage", "|stage"), ("crate", "|crate"), ("cart", "|moverGrp|cart"), ("car", "|car"),
+                               ("ropes", "|ropes"), ("flag", "|flag"), ("blink", "|blink"), (blast, "|" + blast),
                                (rain, "|" + rain), (fog, "|stage|" + fog)):
                 paths = ["|stage|wall", "|stage|ground", "|stage|pipe"] if name == "stage" \
                     else dfx_models.mesh_paths(cmds, root)
                 expect["boxes"].setdefault(name, {})[str(frame)] = bounds(paths)
+        # 動く BG (FBX) の頂点: メッシュのトランスフォームごとに 8 点
+        expect["corners"] = {}
+        for frame in FRAMES:
+            cmds.currentTime(frame)
+            for name, root in (("crate", "|crate"), ("cart", "|moverGrp|cart"), ("car", "|car"), ("ropes", "|ropes")):
+                expect["corners"].setdefault(name, {})[str(frame)] = [
+                    p for path in sorted(dfx_models.mesh_paths(cmds, root)) for p in
+                    [cmds.xform("%s.vtx[%d]" % (path, i), query=True, worldSpace=True, translation=True)
+                     for i in range(0, cmds.polyEvaluate(path, vertex=True), 1 if name != "ropes" else 7)]]
+        expect["alembic"] = alembic["manifest"]
         expect["blast"], expect["effects"] = blast, sorted([rain, blast, fog])
         check(u"Maya: カメラを選ばなければ書き出さない", len(result["cameras"]) == 2 and not anim["cameras"], "")
         a = expect["positions"]["a_rp_eric_rigged"]
@@ -326,6 +393,7 @@ def unreal_steps(work, results):
     statics = unreal.GameplayStatics
     edited = "a_rp_eric_rigged"
 
+    skinned = {}      # 最後に再生した時の、動く BG (FBX) の頂点 {名前: {フレーム: [位置]}}
     boxes, colors = {}, {}      # 最後に再生した時の BG・エフェクトの箱と、エフェクトのマテリアルの値
     cams = {}      # 最後に再生した時のカメラ {名前: {フレーム: (位置, 前, 上, 画角)}}
 
@@ -340,13 +408,24 @@ def unreal_steps(work, results):
                 worst_[3 + i] = max(worst_[3 + i], abs(fov[i] - real[3][i]))
         return worst_
 
+    def posed_points(comp):
+        """今のポーズの頂点のワールド位置 (Maya の座標)。"""
+        mesh = unreal.DynamicMesh()
+        options = unreal.GeometryScriptCopyMeshFromComponentOptions()
+        options.set_editor_property("want_normals", False)
+        unreal.GeometryScript_SceneUtils.copy_mesh_from_component(comp, mesh, options, True)
+        found = unreal.GeometryScript_MeshQueries.get_all_vertex_positions(mesh, False)
+        points = unreal.GeometryScript_List.convert_vector_list_to_array(
+            next(v for v in found if isinstance(v, unreal.GeometryScriptVectorList)))
+        return [(p.x, p.z, p.y) for p in points]
+
     def play(sequence, positions, out, raw=None):
         """再生して測る。out[キャラクター][フレーム] = {ボーン: Maya との距離}。
 
         raw を渡すと、距離でなく raw[メッシュ][フレーム] = {ボーン: Maya の座標での位置} に入れる。
         """
         editor.close_level_sequence()
-        for table in (cams, boxes, colors):
+        for table in (cams, boxes, colors, skinned):
             table.clear()
         yield
         holder = actors.spawn_actor_from_class(unreal.LevelSequenceActor, unreal.Vector(0.0, 0.0, 0.0))
@@ -397,6 +476,10 @@ def unreal_steps(work, results):
             for actor in statics.get_all_actors_of_class(world, unreal.SkeletalMeshActor):
                 comp = actor.skeletal_mesh_component
                 name = comp.get_skeletal_mesh_asset().get_name()
+                if "/MovingBackground/" in comp.get_skeletal_mesh_asset().get_path_name():
+                    points = posed_points(comp)
+                    skinned.setdefault(str(name), {})[frame] = points
+                    continue
                 if raw is not None:
                     bones = [comp.get_bone_name(i) for i in range(comp.get_num_bones())]
                     places = [comp.get_socket_location(b) for b in bones]
@@ -428,7 +511,7 @@ def unreal_steps(work, results):
               == (START, END + 1) and sequence.get_display_rate().numerator == 24,
               (sequence.get_playback_start(), sequence.get_playback_end(), sequence.get_display_rate()))
         rigs = library.get_control_rigs(sequence)
-        check(u"[%s] 編集用のリグの数" % mode, len(rigs) == (0 if mode == "none" else 4), len(rigs))
+        check(u"[%s] 編集用のリグの数" % mode, len(rigs) == (0 if mode == "none" else 8), len(rigs))
         measured = {}
         for _ in play(sequence, expect["positions"], measured):
             yield
@@ -441,13 +524,25 @@ def unreal_steps(work, results):
         check(u"[%s] カメラ 2 台の位置・向き・画角が Maya と同じ" % mode, set(cams) == set(expect["cameras"])
               and all(len(v) == len(FRAMES) for v in cams.values())
               and all(e[0] < 0.01 and max(e[1:3]) < 1e-4 and max(e[3:]) < 0.02 for e in errors.values()), (list(cams), errors))
-        names = set(["stage", "crate", "cart"]) | set(expect["effects"])
-        check(u"[%s] BG 3 つとエフェクト 3 つがシーケンスに入る" % mode, set(boxes) == names
+        names = set(["stage", "crate", "cart", "car", "ropes", "flag", "blink"]) | set(expect["effects"])
+        check(u"[%s] BG 7 つとエフェクト 3 つがシーケンスに入る" % mode, set(boxes) | set(skinned) == names
+              and set(skinned) == set(expect["corners"])
               and set(res["backgrounds"]) | set(res["effects"]) == names, (sorted(boxes), sorted(names)))
+        far = {}
+        for name, truth in expect["corners"].items():
+            for frame in FRAMES:
+                points = skinned.get(name, {}).get(frame) or [(1e9, 1e9, 1e9)]
+                gap = max(min(sum((a - b) ** 2 for a, b in zip(p, q)) for q in points) for p in truth[str(frame)]) ** 0.5
+                far[name] = max(far.get(name, (0.0, 0)), (round(gap, 4), frame))
+        check(u"[%s] 動く BG (FBX) の頂点の位置が Maya と同じ (0.05 cm 以内)" % mode, max(far.values())[0] < 0.05, far)
         wrong = []
         for name, truth in expect["boxes"].items():
+            if name in expect["corners"]:
+                continue
             for frame in FRAMES:
                 sides = [b for b in (truth[str(frame)], truth[str(frame + 1)]) if b]
+                if not sides:      # 途中で消える物の、消えている間
+                    continue
                 # ジオメトリ キャッシュの箱は、今と次のフレームを合わせた物
                 sides = sides[:1] if name == "stage" else sides
                 want = [min(b[i] for b in sides) for i in range(3)] + [max(b[i] for b in sides) for i in range(3, 6)]
@@ -493,12 +588,16 @@ def unreal_steps(work, results):
                   and images == ["ground_dif"] and all(
                       m.get_editor_property("base_property_overrides").get_editor_property("two_sided") for m in rows.values()),
                   (sorted(rows), color, images))
-            crate = res["backgrounds"]["crate"]["asset"].get_editor_property("materials")[0]
+            car = dict((str(m.material_interface.get_name()), m.material_interface) for m in res["backgrounds"]["car"]["asset"].materials)
+            check(u"BG: 動く BG (FBX) のマテリアル (面ごとの割り当て・両面)", set(["carRed", "crateMat"]) <= set(car) and all(
+                car[n].get_editor_property("base_property_overrides").get_editor_property("two_sided") for n in ("carRed", "crateMat")),
+                  sorted(car))
+            crate = res["backgrounds"]["flag"]["asset"].get_editor_property("materials")[0]
             base = crate.get_editor_property("parent")
             check(u"BG: 動く小物のマテリアルはライティングあり", base.get_name() == "M_HIKBackground"
                   and base.get_editor_property("shading_model") == unreal.MaterialShadingModel.MSM_DEFAULT_LIT, base.get_name())
             level_actors = [a.get_actor_label() for a in actors.get_all_level_actors() if isinstance(a, (
-                unreal.GeometryCacheActor, unreal.StaticMeshActor)) and a.get_actor_label() in names]
+                unreal.GeometryCacheActor, unreal.StaticMeshActor, unreal.SkeletalMeshActor)) and a.get_actor_label() in names]
             check(u"BG・エフェクトは、レベルには何も残さない (スポーナブル)", not level_actors and all(
                 unreal.MovieSceneSequenceExtensions.find_binding_by_name(sequence, n).get_parent() is not None for n in names), level_actors)
             for name in sorted(expect["positions"]):
@@ -532,6 +631,12 @@ def unreal_steps(work, results):
         others = [f for f in FRAMES if f != 1008 and max(measured[edited][f].values()) > 0.05]
         check(u"[%s] キーの効く範囲 (fk はそのフレームだけ、layered は全体にずらす)" % mode,
               (not others) if mode == "fk" else len(others) == len(FRAMES) - 1, others)
+
+    old = imp.import_characters(expect["alembic"], "none", content_root="/Game/AlembicBG")
+    for _ in play(old["sequence"], {}, {}, {}):
+        yield
+    check(u"Alembic の動く BG も読み込める", set(boxes) == set(["crate", "cart", "stage"]) and not skinned and not old["warnings"],
+          (sorted(boxes), sorted(skinned), old["warnings"]))
 
     # ---------------------------------------------------------------- 骨の動きだけ → 完成モデル
     root = res["destination"]
