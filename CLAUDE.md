@@ -3,9 +3,15 @@
 プレビズ用のダミーエフェクトを作るツール群。Maya 版 (PySide のランチャー) と Blender 版 (アドオン) があり、
 同じパラメータ・同じ計算・同じ書き出しの形式。使い方とエフェクトごとの説明は README.md、受け渡し形式は docs/exchange_format.md。
 
-このリポジトリにはツールが 2 つある (**たがいに読み込まない**。片方だけ入れても動く。zip も版も別):
+このリポジトリにはツールが 3 つある (**たがいに読み込まない**。片方だけ入れても動く。zip も版も別):
 
 - `dummy_effect_maker/` … Dummy Effect Maker (この文書の大部分)
+- `hik_to_unreal/` … HumanIK のキャラクターを全部 Unreal のシーケンサーへ (Maya と Unreal の 2 ファイル。使い方は hik_to_unreal/README.md、
+  テストは `python tests/hik_to_unreal_verify.py`。版は `hik_to_unreal/__init__.py`、zip のインストーラは `scripts/dist/hik_to_unreal/`)
+  - 動く BG とエフェクトの書き出し・読み込みは、Dummy Effect Maker の `exchange.py`・`export_models.py`・`export_objects.py`・`import_shot.py` の
+    **写し** (`hik_to_unreal/_dfx/`)。写しは手で直さず、元を直して `python scripts/build_dist.py --sync` (単体テストが同じ中身かを確かめる。
+    zip を作る時は自動)。元を直したら `tests/hik_to_unreal_verify.py` も通す (`export_models`・`import_cache`・`make_material`・
+    `assign_materials`・`add_material_tracks` を直接呼んでいる)
 - `composition_guide/` … 構図ガイド (下の「構図ガイド (独立したツール)」。0.3.0 までは Dummy Effect Maker のカメラ タブにあった)
 
 ## やり取りの約束
@@ -131,12 +137,12 @@
 
 | テスト | 動かし方 | 時間 |
 | --- | --- | --- |
-| 単体 (Maya・Blender 不要。2 つのツールとも) | `python tests/run_unit.py` | 数秒 |
+| 単体 (Maya・Blender 不要。3 つのツールとも) | `python tests/run_unit.py` | 数秒 |
 | Maya 版 (全部) | `PYTHONIOENCODING=utf-8 "C:/Program Files/Autodesk/Maya2027/bin/mayapy.exe" tests/maya_verify.py` | 約 10 分 |
 | Maya 版 (一部) | 上の最後に節の名前の始まりを付ける (例: `t53 t45_`) | — |
 | Blender 版 | `"C:/Program Files/Blender Foundation/Blender 5.1/blender.exe" -b --factory-startup --python tests/blender_verify.py -- <リポジトリ>` | 約 1 分 |
 | Blender 版 (集中線・スピードライン) | 上の `blender_verify.py` を `blender_verify_lines.py` に | 約 1 分 |
-| 配布物 (Maya) | `mayapy tests/verify_dist.py maya` (zip を作って一時フォルダに入れて動かす。2 つのツールとも) | 約 30 秒 |
+| 配布物 (Maya) | `mayapy tests/verify_dist.py maya` (zip を作って一時フォルダに入れて動かす。3 つのツールとも) | 約 30 秒 |
 | 配布物 (Blender) | `blender -b --factory-startup --python tests/verify_dist.py -- blender` | 約 30 秒 |
 | Unreal Engine への持ち出し | `python tests/unreal_verify.py` (mayapy で書き出し → Unreal Engine を画面なしで起動して読み込み。Unreal が無ければ SKIP) | 約 5 分 |
 | 構図ガイド (Maya) | `PYTHONIOENCODING=utf-8 mayapy tests/composition_guide_maya_verify.py` (後ろに `c08 c11` などで一部だけ) | 約 1 分 |

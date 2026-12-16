@@ -9,7 +9,8 @@ Maya:    zip を展開 → install.mel を source (入れる先は DFX_INSTALL_D
 Blender: zip を展開 → アドオン (dummy_effect_maker_addon) を読み込んで register → タブ・ツールがある・
          エフェクトを作れる → unregister
 構図ガイド (独立したツール。別の zip) も同じように確かめる (入れる先は COMPOSITION_GUIDE_INSTALL_DIR)。
-2 つのツールは、片方だけ入れても動く (たがいに読み込まない)。
+HumanIK → Unreal Engine の zip (Maya 用だけ) も同じ (入れる先は HIK_TO_UNREAL_INSTALL_DIR)。
+どのツールも、片方だけ入れても動く (たがいに読み込まない)。
 """
 from __future__ import print_function
 
@@ -107,6 +108,7 @@ def run_maya():
     check("Dummy Effect Maker だけ入れた時、構図ガイドは読み込まれない (カメラ タブにも無い)",
           not loaded("composition_guide") and not [t for t in tools if u"構図" in t.label])
     run_maya_composition_guide(tmp, out)
+    run_maya_hik_to_unreal(tmp)
     shutil.rmtree(tmp, ignore_errors=True)
     finish()
 
@@ -169,6 +171,62 @@ def run_maya_composition_guide(tmp, out):
     mel.eval('source "%s/install.mel";' % src.replace("\\", "/"))
     import composition_guide as again
     check("構図ガイド: 入れ直すと前の版は置き換わる", not os.path.exists(marker) and again is not composition_guide)
+
+
+def run_maya_hik_to_unreal(tmp):
+    """HumanIK → Unreal Engine の zip: install.mel で別の場所に入れて、キャラクターを書き出せる。"""
+    from maya import cmds, mel
+    ver = build_dist.version(build_dist.HIK_PACKAGE)
+    archive = build_dist.build_hik_to_unreal(os.path.join(tmp, "dist"))
+    zipfile.ZipFile(archive).extractall(os.path.join(tmp, "extracted_hik"))
+    src = os.path.join(tmp, "extracted_hik", "HikToUnreal_maya_%s" % ver)
+    check("HumanIK → Unreal の zip: install.mel・説明書・ツール",
+          all(os.path.isfile(os.path.join(src, n)) for n in (
+              "install.mel", "hik_to_unreal_install.py", "INSTALL.txt", "README.md", "hik_to_unreal/__init__.py",
+              "hik_to_unreal/maya_export.py", "hik_to_unreal/import_hik_to_unreal.py", "hik_to_unreal/_dfx/tools/export_models.py",
+              "hik_to_unreal/_dfx/unreal/import_shot.py")))
+    dest = os.path.join(tmp, "user_maya_scripts_hik")
+    os.environ["HIK_TO_UNREAL_INSTALL_DIR"] = dest
+    for name in loaded("composition_guide"):
+        del sys.modules[name]
+    sys.path[:] = [p for p in sys.path if "user_maya_scripts" not in p or p == dest]
+    mel.eval('source "%s/install.mel";' % src.replace("\\", "/"))
+    import hik_to_unreal
+    from hik_to_unreal import maya_export
+    where = os.path.normcase(os.path.dirname(os.path.abspath(maya_export.__file__)))
+    check("HumanIK → Unreal: install.mel で入る (入れた所から読み込まれる)",
+          where == os.path.normcase(os.path.join(dest, "hik_to_unreal")) and hik_to_unreal.__version__ == ver, where)
+    cmds.file(new=True, force=True)
+    cmds.loadPlugin("mayaHIK", quiet=True)
+    character = cmds.createNode("HIKCharacterNode", name="distChar")
+    parent = None
+    for hik, name, pos in (("Hips", "hips", (0, 100, 0)), ("Spine", "spine", (0, 20, 0)), ("Head", "head", (0, 40, 0))):
+        options = {"parent": parent} if parent else {}
+        parent = cmds.createNode("joint", name=name, **options)
+        cmds.setAttr(parent + ".translate", *pos)
+        cmds.addAttr(parent, longName="Character", attributeType="message")
+        cmds.connectAttr(parent + ".Character", "%s.%s" % (character, hik))
+    folder = os.path.join(tmp, "hik_shot")
+    for name in ("wall", "crate"):
+        cmds.polyCube(name=name)
+    cmds.setKeyframe("crate", attribute="translateX", time=1, value=0)
+    cmds.setKeyframe("crate", attribute="translateX", time=3, value=50)
+    for content in ("mesh", "anim"):
+        maya_export.export_characters(folder, start=1, end=3, content=content, backgrounds=maya_export.find_backgrounds())
+    check("HumanIK → Unreal: BG も書き出せる (動かない物は FBX、動く物は Alembic)",
+          os.path.isfile(os.path.join(folder, "bg", "wall.fbx"))
+          and os.path.isfile(os.path.join(folder, "cache", "scene_models", "crate.abc"))
+          and os.path.isfile(os.path.join(folder, "cache", "import_DFX_to_unreal.py")))
+    check("HumanIK → Unreal: 入れたツールで書き出せて、Unreal 用のスクリプトも付く",
+          set(os.listdir(folder)) >= set(("distChar.fbx", "distChar_ref.fbx", "hik_characters.json",
+                                          "import_hik_to_unreal.py")), str(sorted(os.listdir(folder))))
+    check("HumanIK → Unreal: ほかのツールを読み込まずに動く",
+          not loaded("dummy_effect_maker") and not loaded("composition_guide"))
+    marker = os.path.join(dest, "hik_to_unreal", "old_file.txt")
+    open(marker, "w").close()
+    mel.eval('source "%s/install.mel";' % src.replace("\\", "/"))
+    import hik_to_unreal as again
+    check("HumanIK → Unreal: 入れ直すと前の版は置き換わる", not os.path.exists(marker) and again is not hik_to_unreal)
 
 
 def run_blender():

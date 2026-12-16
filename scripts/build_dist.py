@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """配布用の zip を作る (社内配布用)。
 
-    python scripts/build_dist.py            → dist/ に 4 つの zip を作る (2 つのツール × Maya 用・Blender 用)
+    python scripts/build_dist.py            → dist/ に 5 つの zip を作る (2 つのツール × Maya 用・Blender 用 + HumanIK → Unreal)
     python scripts/build_dist.py <出力先>
+    python scripts/build_dist.py --sync     → zip は作らず、hik_to_unreal/_dfx の写しだけを元と同じにする
 
 Dummy Effect Maker:
 
@@ -36,13 +37,25 @@ Dummy Effect Maker:
             composition_guide/            ← ツール (Maya 用のコードは除く)
             INSTALL.txt
 
-版は dummy_effect_maker.__version__ と composition_guide.__version__。テスト・__pycache__ は入れない。
+HumanIK → Unreal Engine (独立したツール。Maya 用だけ):
+
+    HikToUnreal_maya_<版>.zip
+        HikToUnreal_maya_<版>/
+            install.mel               ← Maya のビューポートにドラッグ＆ドロップして入れる
+            hik_to_unreal_install.py  ← install.mel が呼ぶインストール本体
+            hik_to_unreal/            ← ツール (Unreal 用の import_hik_to_unreal.py も。書き出し先にコピーされる)
+                _dfx/                 ← Dummy Effect Maker のモデルの書き出し・読み込みの写し (作る時に自動でそろえる)
+            INSTALL.txt               ← 入れ方と使い方
+            README.md                 ← くわしい使い方
+
+版は dummy_effect_maker.__version__・composition_guide.__version__・hik_to_unreal.__version__。テスト・__pycache__ は入れない。
 """
 from __future__ import absolute_import
 
 import io
 import os
 import re
+import shutil
 import sys
 import zipfile
 
@@ -61,6 +74,12 @@ CG_ADDON = "composition_guide_addon"
 CG_DIST_SRC = os.path.join(DIST_SRC, "composition_guide")
 CG_MAYA_ONLY = ("ui", "maya_guide.py", "maya_background.py", "movie.py")   # Blender 用の zip には入れない (一番上のフォルダ・ファイル)
 CG_BLENDER_ONLY = ("blender",)           # Maya 用の zip には入れない
+
+# HumanIK → Unreal Engine (独立したツール)
+HIK_PACKAGE = "hik_to_unreal"
+HIK_DIST_SRC = os.path.join(DIST_SRC, "hik_to_unreal")
+# Dummy Effect Maker のモデルの書き出し・読み込みの写し (hik_to_unreal/_dfx の中の同じ場所に置く。手で直さない)
+HIK_SHARED = ("core/exchange.py", "tools/export_models.py", "tools/export_objects.py", "unreal/import_shot.py")
 
 
 def version(package=PACKAGE):
@@ -151,6 +170,41 @@ def build_composition_guide_blender(out_dir, ver):
     return path
 
 
+def stale_hik_shared():
+    """hik_to_unreal/_dfx の写しのうち、元 (dummy_effect_maker) と中身が違う物 [(元, 写し)]。"""
+    def read(path):
+        return io.open(path, encoding="utf-8").read() if os.path.isfile(path) else None
+    pairs = [(os.path.join(REPO, PACKAGE, *name.split("/")), os.path.join(REPO, HIK_PACKAGE, "_dfx", *name.split("/")))
+             for name in HIK_SHARED]
+    return [(source, copy) for source, copy in pairs if read(source) != read(copy)]
+
+
+def sync_hik_shared():
+    """hik_to_unreal/_dfx の写しを、元と同じにする。戻り値は新しくした写し。"""
+    stale = stale_hik_shared()
+    for source, copy in stale:
+        if not os.path.isdir(os.path.dirname(copy)):
+            os.makedirs(os.path.dirname(copy))
+        shutil.copyfile(source, copy)
+    return [copy for _, copy in stale]
+
+
+def build_hik_to_unreal(out_dir=None):
+    """HumanIK → Unreal Engine の zip (Maya 用だけ)。"""
+    sync_hik_shared()
+    ver = version(HIK_PACKAGE)
+    top = "HikToUnreal_maya_%s" % ver
+    path = os.path.join(_out_dir(out_dir), top + ".zip")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for src, arc in package_files(False, HIK_PACKAGE, skip_top=("README.md",)):
+            z.write(src, "%s/%s/%s" % (top, HIK_PACKAGE, arc))
+        z.write(os.path.join(HIK_DIST_SRC, "install.mel"), top + "/install.mel")
+        z.write(os.path.join(HIK_DIST_SRC, "hik_to_unreal_install.py"), top + "/hik_to_unreal_install.py")
+        z.writestr(top + "/INSTALL.txt", _text(os.path.join(HIK_DIST_SRC, "INSTALL_maya.txt"), ver))
+        z.write(os.path.join(REPO, HIK_PACKAGE, "README.md"), top + "/README.md")
+    return path
+
+
 def _out_dir(out_dir):
     out_dir = out_dir or os.path.join(REPO, "dist")
     if not os.path.isdir(out_dir):
@@ -173,9 +227,13 @@ def build_composition_guide(out_dir=None):
 
 
 def build_all(out_dir=None):
-    return build(out_dir) + build_composition_guide(out_dir)
+    return build(out_dir) + build_composition_guide(out_dir) + (build_hik_to_unreal(out_dir),)
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--sync"]:
+        for p in sync_hik_shared():
+            print(p)
+        sys.exit(0)
     for p in build_all(sys.argv[1] if len(sys.argv) > 1 else None):
         print(p)

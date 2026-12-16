@@ -1,0 +1,51 @@
+HumanIK → Unreal Engine {version} の入れ方と使い方
+================================================
+
+Maya のシーンにいる HumanIK のキャラクターを全部 FBX に書き出して、Unreal Engine のシーケンサーにまとめて読み込むツールです。
+Unreal にある完成モデルに、骨の動きだけを割り当てることもできます。
+カメラ・BG・Dummy Effect Maker のエフェクトも、同じシーケンスに入れられます。
+これだけで動きます (Dummy Effect Maker は要りません)。
+
+動作確認: Maya 2027・Unreal Engine 5.8
+
+■ 入れる (Maya)
+  1. この zip をどこかに展開する (デスクトップなど。入れた後は消してよい)
+  2. Maya を起動する
+  3. 展開したフォルダの「install.mel」を、Maya のビューポート (3D の画面) にドラッグ＆ドロップする
+  4. ツールのウインドウが開き、今開いているシェルフに「HIK→UE」ボタンができる
+
+  ツールは次の場所に入ります (どの版の Maya からも読み込まれます):
+      マイドキュメント\maya\scripts\hik_to_unreal
+
+■ 準備 (Unreal Engine)
+  入れる物はありません。「編集 → プラグイン」で次を有効にして、エディタを再起動してください:
+      Python Editor Script Plugin、Sequencer Scripting、Control Rig、Interchange、IK Rig
+  動く BG か Dummy Effect Maker のエフェクトも持っていく時は、次も:
+      Alembic Importer、Geometry Cache
+
+■ 使う
+  1. Maya: シェルフの「HIK→UE」ボタン → キャラクターと書き出し先を選んで「書き出す」
+     - 書き出す物: 「メッシュも書き出す」か「骨の動きだけ (Unreal の完成モデルに割り当てる)」
+     - 「カメラも書き出す」を ON にすると、選んだカメラもシーケンスに入る
+     - 「BG・小物も書き出す」「Dummy Effect Maker のエフェクトも書き出す」は初めから ON。一覧で選んだ物がシーケンスに入る
+  2. Unreal: 「ツール → Python スクリプトを実行...」で、書き出し先にできた import_hik_to_unreal.py を選ぶ
+     - 「骨の動きだけ」の時は、キャラクターごとに完成モデルを選ぶ画面が出る
+  3. レベルシーケンスができて開く
+
+  ボタンが無い時は、スクリプトエディタの Python タブで次を実行してください:
+      import hik_to_unreal
+      hik_to_unreal.show()
+
+  くわしい動き・編集のしかた・完成モデルへの割り当て方は README.md を見てください。
+
+■ 新しい版に入れ替える
+  新しい版の zip を展開して、同じように install.mel をドラッグ＆ドロップするだけです
+  (前の版は置き換わり、シェルフのボタンも作り直されます。Maya の再起動は要りません)。
+
+■ 外す
+  1. マイドキュメント\maya\scripts\hik_to_unreal フォルダを消す
+  2. シェルフの「HIK→UE」ボタンを右クリック → 削除
+
+■ うまくいかない時
+  - 「install.mel」をスクリプトエディタで開いて実行しても入れられます
+  - エラーが出た時は、スクリプトエディタ (Unreal は出力ログ) の内容をそのまま送ってください

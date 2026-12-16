@@ -5,12 +5,13 @@ Autodesk Maya でダミーエフェクトを作るための小さなツール群
 
 対応: Maya 2022 以降 (Python 3 / PySide2・PySide6 両対応)
 
-このリポジトリには、ツールが 2 つ入っている。たがいに独立していて、片方だけ入れても動く (別の zip・別の版)。
+このリポジトリには、ツールが 3 つ入っている。たがいに独立していて、片方だけ入れても動く (別の zip・別の版)。
 
 | ツール | パッケージ | 中身 |
 | --- | --- | --- |
 | **Dummy Effect Maker** | `dummy_effect_maker/` | ダミーエフェクト (射撃・カメラ・衝撃波・お化けブラー・天候・爆発・布) |
 | **構図ガイド** | `composition_guide/` | カメラの画面に構図の目安の線を重ねる (下の「[構図ガイド (独立したツール)](#構図ガイド-独立したツール)」) |
+| **HumanIK → Unreal Engine** | `hik_to_unreal/` | HumanIK のキャラクターを全部 Unreal Engine のシーケンサーへ (カメラ・BG・エフェクトも一緒に)。Maya 用 (使い方は [hik_to_unreal/README.md](hik_to_unreal/README.md)) |
 
 構図ガイドは、0.3.0 までは Dummy Effect Maker の「カメラ」タブにあった。今は別のツール。
 
@@ -31,7 +32,7 @@ Autodesk Maya でダミーエフェクトを作るための小さなツール群
 ### 配布用の zip を作る (開発者向け)
 
 ```
-python scripts/build_dist.py            (dist/ に 4 つの zip を作る: 2 つのツール × Maya 用・Blender 用。dist/ は git に入れない)
+python scripts/build_dist.py            (dist/ に 5 つの zip を作る: 2 つのツール × Maya 用・Blender 用と、HumanIK → Unreal。dist/ は git に入れない)
 ```
 
 - 版は `dummy_effect_maker/__init__.py` の `__version__` (zip の名前・Blender の bl_info に入る)。配る前に上げる。
