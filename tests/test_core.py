@@ -2060,7 +2060,7 @@ def test_unreal_importer_is_standalone():
         _write_json(os.path.join(d, "other.json"), {"format": "other"})
         assert [os.path.basename(p) for p in imp.find_shots(d)] == ["s.json"]
         back = imp.read_shot(os.path.join(d, "s.json"))
-        assert imp.frame_range(back) == (5, 40) and imp.describe(back) == (1, 2)
+        assert imp.frame_range(back) == (5, 40) and imp.describe(back) == (1, 0, 2)
         with pytest.raises(imp.ImportError_):
             imp.read_shot(os.path.join(d, "other.json"))
         _write_json(os.path.join(d, "new.json"), {"format": xc.FORMAT_NAME, "version": xc.FORMAT_VERSION + 1})

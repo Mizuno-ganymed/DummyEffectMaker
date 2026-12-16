@@ -72,7 +72,24 @@ def maya_part(work):
                                  ("nuke", nuke.NukeTool, {"start_frame": float(START)})):
             cmds.select(cam)
             roots[key] = run(cls, **values).split("|")[-1]
-        cmds.select(clear=True)
+        # エフェクト以外のモデル: 回りながら動く箱 (5 角形以上のふたの円柱付き) と、動かない背景 (2 つのマテリアル)
+        hero = cmds.group(cmds.polyCube(name="hero_box", width=200, height=100, depth=50, ch=False)[0],
+                          cmds.polyCylinder(name="hero_cyl", radius=40, height=300, ch=False)[0], name="hero")
+        for attr, a, b in (("translateX", 0, 330), ("rotateY", 0, 110), ("scaleY", 1, 2)):
+            cmds.setKeyframe(hero, attribute=attr, time=START, value=a)
+            cmds.setKeyframe(hero, attribute=attr, time=END, value=b)
+        bg = cmds.group([cmds.polyCube(name="wall%d" % i, width=500, height=300 + 100 * i, depth=20, ch=False)[0]
+                         for i in range(3)], name="bg")
+        for i, (name, color) in enumerate((("heroMat", (0.8, 0.1, 0.1)), ("wallMat", (0.2, 0.5, 0.2)),
+                                           ("doorMat", (0.1, 0.2, 0.7)))):
+            shader = cmds.shadingNode("lambert", asShader=True, name=name)
+            cmds.setAttr(shader + ".color", *color, type="double3")
+            group = cmds.sets(renderable=True, noSurfaceShader=True, empty=True, name=name + "SG")
+            cmds.connectAttr(shader + ".outColor", group + ".surfaceShader")
+            cmds.sets((["hero_box", "hero_cyl"], ["wall0", "wall1"], ["wall2"])[i], edit=True, forceElement=group)
+        for i in range(3):
+            cmds.setAttr("wall%d.translate" % i, i * 400 - 400, 150 + i * 50, -600, type="double3")
+        cmds.select([hero, bg])
         shot_dir = os.path.join(work, u"ショット 01")
         os.makedirs(shot_dir)
         answer = os.path.join(shot_dir, "cut010")
@@ -101,10 +118,12 @@ def maya_part(work):
                     low[axis] = min(low[axis], min(values))
                     high[axis] = max(high[axis], max(values))
             return low + high if low[0] < 1e29 else None
-        expect = {"roots": roots, "shot": path, "bounds": {}}
+        expect = {"roots": roots, "shot": path, "bounds": {}, "objects": {"hero": {}, "bg": {}}}
         for frame in range(START, END + 2):      # Alembic には、最後のフレームの次まで入っている
             cmds.currentTime(frame)
             expect["bounds"][str(frame)] = bounds("|" + roots["nuke"])
+            for name in expect["objects"]:
+                expect["objects"][name][str(frame)] = bounds("|" + name)
         with io.open(os.path.join(work, "expect.json"), "w", encoding="utf-8") as f:
             f.write(json.dumps(expect, ensure_ascii=False))
     finally:
@@ -130,6 +149,7 @@ def unreal_part(work):
         roots = expect["roots"]
         shot = json.load(io.open(shot_path, encoding="utf-8"))
         effects = dict((e["name"], e) for e in shot["effects"])
+        models = dict(effects, **dict((o["name"], o) for o in shot["objects"]))      # エフェクトと、一緒に書き出したモデル
         spec = importlib.util.spec_from_file_location(
             "dfx_import", os.path.join(os.path.dirname(shot_path), "import_to_unreal.py"))
         imp = importlib.util.module_from_spec(spec)
@@ -141,7 +161,7 @@ def unreal_part(work):
         root = "/Game/DummyEffectMaker/cut010"
 
         check(u"読み込み: エフェクトごとのジオメトリ キャッシュとアクタ、カメラ、警告なし",
-              set(res["caches"]) == set(roots.values()) and set(res["actors"]) == set(roots.values())
+              set(res["caches"]) == set(res["actors"]) == set(roots.values()) | set(["hero", "bg"])
               and "shotCam1" in res["cameras"] and not res["warnings"]
               and res["destination"] == root, "%s / %s" % (sorted(res["caches"]), res["warnings"]))
         check(u"読み込み: カメラ カットは作ったカメラ (persp ではない)", res.get("cut_camera") == "shotCam1",
@@ -156,7 +176,7 @@ def unreal_part(work):
         for name, cache in res["caches"].items():
             slots = [str(s) for s in cache.get_editor_property("material_slot_names")]
             assigned = [m.get_name() for m in cache.get_editor_property("materials")]
-            wanted = set("MI_" + imp.asset_name(m["name"]) for m in effects[name]["model"]["materials"])
+            wanted = set("MI_" + imp.asset_name(m["name"]) for m in models[name]["model"]["materials"])
             if len(slots) != len(assigned) or not set(assigned) <= wanted or set(assigned) != wanted:
                 bad.append((name, slots, assigned))
         check(u"マテリアル: 全部の枠に、対応するマテリアルが入る (名前なしの枠は既定のマテリアル)", not bad, bad[:1])
@@ -206,7 +226,7 @@ def unreal_part(work):
               "%s-%s" % (sequence.get_playback_start(), sequence.get_playback_end()))
         kinds = [t.get_class().get_name() for b in sequence.get_bindings() for t in b.get_tracks()]
         check(u"シーケンス: ジオメトリ キャッシュ・マテリアル・カメラのトラックと、カメラ カット",
-              kinds.count("MovieSceneGeometryCacheTrack") == len(roots)
+              kinds.count("MovieSceneGeometryCacheTrack") == len(roots) + 2
               and kinds.count("MovieSceneComponentMaterialTrack") == res["material_tracks"] > 0
               and "MovieScene3DTransformTrack" in kinds
               and [t.get_class().get_name() for t in sequence.get_tracks()] == ["MovieSceneCameraCutTrack"],
@@ -222,18 +242,19 @@ def unreal_part(work):
         shock_slot = slots.index(shock) if shock in slots else slots.index(imp.NO_FACE_SET)
         times, cams, opacities = [], [], []
 
-        def ue_box():                  # Maya の並び (x0, y0, z0, x1, y1, z1) に直した、今の大きさ
-            o, e = boom.get_actor_bounds(False)
+        def ue_box(actor=boom):        # Maya の並び (x0, y0, z0, x1, y1, z1) に直した、今の大きさ
+            o, e = actor.get_actor_bounds(False)
             return [o.x - e.x, o.z - e.z, o.y - e.y, o.x + e.x, o.z + e.z, o.y + e.y]
 
-        def maya_box(frame):
+        def maya_box(frame, boxes=expect["bounds"]):
             # Unreal Engine のジオメトリ キャッシュの大きさは「今のフレームと次のフレームを合わせた箱」
             # (補間しても必ず収まるように。GeometryCacheTrackStreamable の UpdateBoundsData)
-            a, b = expect["bounds"].get(str(frame)), expect["bounds"].get(str(frame + 1))
+            a, b = boxes.get(str(frame)), boxes.get(str(frame + 1))
             if not a or not b:
                 return a or b
             return [min(a[k], b[k]) for k in range(3)] + [max(a[k], b[k]) for k in (3, 4, 5)]
         worst, probe = (0.0, None), {}
+        off = dict((name, 0.0) for name in expect["objects"])
         for frame in range(START, END + 1):
             player.set_current_time(frame)
             got, want = ue_box(), maya_box(frame)
@@ -241,10 +262,29 @@ def unreal_part(work):
             probe[frame] = {"unreal": got, "maya": want}
             if error >= worst[0]:
                 worst = (error, frame)
+            for name, boxes in expect["objects"].items():
+                off[name] = max([off[name]] + [abs(g - w) for g, w in zip(ue_box(res["actors"][name]),
+                                                                          maya_box(frame, boxes))])
         with io.open(os.path.join(work, "probe.json"), "w", encoding="utf-8") as f:
             f.write(json.dumps(probe, indent=1))
         check(u"再生: 核爆発の大きさと位置が、全部のフレームで Maya と同じ (頂点から測った箱。ずれ 0.05 センチまで)",
               worst[0] < 0.05, u"一番ずれたフレーム %s: %.4f センチ %s" % (worst[1], worst[0], probe.get(worst[1])))
+        check(u"モデルも一緒に: 動くモデル・動かないモデルの大きさと位置が、全部のフレームで Maya と同じ", max(off.values()) < 0.05, off)
+        lengths = dict((n, res["caches"][n].get_editor_property("end_frame")
+                        - res["caches"][n].get_editor_property("start_frame")) for n in ("hero", "bg"))
+        looks = {}
+        for name in ("hero", "bg"):
+            c = res["caches"][name]
+            for m in c.get_editor_property("materials"):
+                color = lib.get_material_instance_vector_parameter_value(m, "Color")
+                looks[m.get_name()] = (round(color.r, 3), round(color.g, 3), round(color.b, 3),
+                                       lib.get_material_instance_scalar_parameter_value(m, "ShadeMix"),
+                                       m.get_editor_property("parent").get_name())
+        check(u"モデルも一緒に: 動かないモデルは 1 フレーム分だけ、色と陰のマテリアル (不透明)",
+              lengths["bg"] < lengths["hero"] and looks == {
+                  "MI_heroMatSG": (0.8, 0.1, 0.1, 1.0, "M_DummyEffectOpaque"),
+                  "MI_wallMatSG": (0.2, 0.5, 0.2, 1.0, "M_DummyEffectOpaque"),
+                  "MI_doorMatSG": (0.1, 0.2, 0.7, 1.0, "M_DummyEffectOpaque")}, "%s %s" % (lengths, looks))
         for frame in (START, START + 6, END):
             player.set_current_time(frame)
             index = frame - START
@@ -270,7 +310,7 @@ def unreal_part(work):
         again = imp.import_shot(shot_path, open_sequence=False)
         tagged = [a for a in actors.get_all_level_actors() if a.actor_has_tag(imp.ACTOR_TAG)]
         check(u"読み込み直し: アクタが増えない、シーケンスは同じアセットを作り直す",
-              len(tagged) == len(roots) + len(shot["cameras"]) and not again["warnings"]
+              len(tagged) == len(roots) + 2 + len(shot["cameras"]) and not again["warnings"]
               and again["sequence"].get_path_name() == sequence.get_path_name()
               and len(again["sequence"].get_bindings()) == len(sequence.get_bindings()), len(tagged))
     except Exception:

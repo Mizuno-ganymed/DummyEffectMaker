@@ -54,6 +54,9 @@
   - `tools/export_shot.py` … ショットの JSON (タイミング・配置・パラメータ)。「モデルも書き出す」が ON なら `tools/export_models.py` も呼ぶ
   - `tools/export_models.py` … エフェクトごとの Alembic (形と動き。ワールド空間・表示/非表示込み) と、マテリアルの説明
     (色・不透明度・テクスチャ・アニメ調の 2 色) を JSON の `effects[].model` に。Maya 版だけ
+  - `tools/export_objects.py` … 「選択したモデルも書き出す」(エフェクト以外のモデル → JSON の `objects[]`)。選択からモデルを決める・
+    動かない物の見分け (上流をたどる。迷ったら「動く」)・普通のマテリアル → 色とテクスチャ。Alembic の書き出しは `export_models` と共通。
+    モデルの下に入っているエフェクト・カメラは、書き出す間だけテンプレートにして外す (`-renderableOnly`)
   - `unreal/import_shot.py` … Unreal Engine の中で動く読み込みスクリプト。**単独で動く** (`dummy_effect_maker` を import しない。
     単体テストがソースを見て確かめる)。書き出しのたびに、書き出し先へ `import_to_unreal.py` としてコピーする。
     `unreal` が無くても読み込めて、計算の関数 (空間の変換・枠の名前 → マテリアルなど) は単体テストで確かめる
@@ -175,6 +178,10 @@
 - **Unreal Engine の Alembic の読み込み**: 5 角形以上の面があるとメッシュごと読まない (書き出す間だけ三角形に分ける)。
   「トラックを 1 つにまとめる」(flatten) だと、マテリアルの枠はフェースセットの名前ごと (無いメッシュは `NoFaceSetName`)。
   まとめないと、メッシュごとに枠ができて (雨 800 個 = 枠 800 個)、見えているフレームしか入らず、短いキャッシュが繰り返される
+- **Unreal Engine の Alembic の読み込みは、動かないメッシュも全フレーム分の形を持つ** (背景を 120 フレームで読むと 120 倍)
+  → 動かないモデルは 1 フレーム分だけ書く (`model.frames`)。短いキャッシュはくり返されるので、見た目は同じ
+- **`MRenderUtil.sampleShadingNetwork` は、シェーダーの入力 (`lambert1.color`) を渡すとでたらめな値を返す** (エラーにならない)。
+  つながっている元の出力 (`file1.outColor`) を渡す (`export_objects._sample_input`)
 - **ジオメトリ キャッシュは、長さちょうどの時刻で頭に戻る** → 最後のフレームの次まで書き出す (`models.frames`)
 - **Unreal Engine の Python でマテリアルの枠を入れた後は、必ず保存する** (`cache.modify()` しても「変更あり」にならず、
   エディタを開き直すと既定のマテリアルに戻った)。マテリアル インスタンスを使い回す時は、前の値を消してから入れる

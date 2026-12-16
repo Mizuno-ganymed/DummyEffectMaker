@@ -24,6 +24,11 @@ MODELS_TIP = (u"ダミーの形と動き (Alembic)・色・テクスチャも書
               u"ダミーの見た目のまま、レベルシーケンスまで読み込みます。\n"
               u"OFF にすると、今までどおり JSON (タイミング・配置・パラメータ) だけ書き出します。")
 
+OBJECTS_TIP = (u"選択しているモデル (キャラクター・背景・小物など) も、同じタイミングで一緒に書き出します。\n"
+               u"グループを選ぶと、その下の見えているメッシュを全部書き出します。ダミーエフェクトとカメラは別に扱います。\n"
+               u"形と動きはそのまま、質感は色とテクスチャだけになります (位置とタイミングの確認用)。\n"
+               u"「モデルも書き出す」が ON の時だけ効きます。")
+
 
 class ExportShotTool(BaseTool):
     label = u"書き出し (Unreal 用)"
@@ -40,6 +45,7 @@ class ExportShotTool(BaseTool):
         Param("start_frame", u"開始フレーム", 1.0, decimals=2, tooltip=u"「指定した範囲」の時のみ"),
         Param("end_frame", u"終了フレーム", 120.0, decimals=2, tooltip=u"「指定した範囲」の時のみ"),
         Param("models", u"モデルも書き出す", True, tooltip=MODELS_TIP),
+        Param("objects", u"選択したモデルも書き出す", True, tooltip=OBJECTS_TIP),
     ]
 
     def run(self, ctx, **v):
@@ -52,7 +58,12 @@ class ExportShotTool(BaseTool):
                      if cmds.getAttr(r + "." + mu.EFFECT_TYPE_ATTR) not in catalog.VIEW_ONLY_TYPES]
         else:
             roots = mu.selected_effect_roots()
-        if not roots:
+        from . import export_models, export_objects
+        blocked, objects = set(), []
+        if v.get("models", True) and v.get("objects", True):
+            blocked = export_objects.blocked_nodes(cmds, mu)
+            objects = export_objects.selected_objects(cmds, blocked)
+        if not roots and not objects:
             raise ToolError(u"書き出すダミーエフェクトがありません")
         if v["range_mode"] == RANGE_TIMELINE:
             start = cmds.playbackOptions(query=True, minTime=True)
@@ -69,15 +80,18 @@ class ExportShotTool(BaseTool):
             path += ".json"
         shot = build_shot(cmds, mu, roots, start, end)
         if v.get("models", True):
-            from . import export_models
-            models, by_root = export_models.export_models(cmds, roots, frame_list(start, end), path, ctx.log)
+            models, by_root = export_models.export_models(cmds, roots, frame_list(start, end), path, ctx.log,
+                                                          objects, blocked)
             shot["models"] = models
             for root, effect in zip(roots, shot["effects"]):
                 if root in by_root:
                     effect["model"] = by_root[root]
+            if objects:      # 名前は、ファイルの名前と同じ (同じ名前のモデルがあっても重ならない)
+                shot["objects"] = [{"name": os.path.splitext(os.path.basename(by_root[root]["file"]))[0],
+                                    "node": root, "model": by_root[root]} for root in objects if root in by_root]
         xc.write_shot(path, shot)
-        ctx.log(u"  %d 個のエフェクト、カメラ %d 台 (フレーム %s 〜 %s) を書き出しました: %s"
-                % (len(shot["effects"]), len(shot["cameras"]), start, end, path))
+        ctx.log(u"  %d 個のエフェクト、モデル %d 個、カメラ %d 台 (フレーム %s 〜 %s) を書き出しました: %s"
+                % (len(shot["effects"]), len(shot.get("objects", [])), len(shot["cameras"]), start, end, path))
         if "models" in shot:
             ctx.log(u"  モデル付き: Unreal Engine の「ツール → Python スクリプトを実行」で、同じフォルダの %s を選ぶと、"
                     u"レベルシーケンスまで読み込みます" % shot["models"]["importer"])

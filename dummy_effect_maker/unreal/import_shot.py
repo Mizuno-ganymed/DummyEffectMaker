@@ -9,7 +9,7 @@
         "D:/shots/import_to_unreal.py" "D:/shots/cut010.json"
 
 できる物 (コンテンツ ブラウザの /Game/DummyEffectMaker/<ショットの名前>/):
-    GC_<エフェクト>     形と動き (ジオメトリ キャッシュ)
+    GC_<エフェクト>     形と動き (ジオメトリ キャッシュ)。一緒に書き出したモデル (キャラクター・背景など) も同じ
     MI_<マテリアル>     色・不透明度・テクスチャ (親は /Game/DummyEffectMaker/M_DummyEffect = ライティングなし・半透明、
                        ずっと不透明な物は M_DummyEffectOpaque。全体の明るさは、親の Brightness で変えられる)
     T_<テクスチャ>
@@ -262,9 +262,10 @@ def ascii_temp_dir():
 
 
 def describe(shot):
-    """読み込む物の数 (確認の文に使う)。(モデルのあるエフェクト, カメラ)。"""
+    """読み込む物の数 (確認の文に使う)。(モデルのあるエフェクト, エフェクト以外のモデル, カメラ)。"""
     effects = [e for e in shot.get("effects", []) if e.get("model")]
-    return len(effects), len(shot.get("cameras", []))
+    objects = [o for o in shot.get("objects", []) if o.get("model")]
+    return len(effects), len(objects), len(shot.get("cameras", []))
 
 
 # ================================================================ Unreal Engine
@@ -740,6 +741,16 @@ def add_camera_cut(sequence, binding, start, end):
     return track
 
 
+def summary(result):
+    """import_shot の結果 → 「エフェクト 2 個、モデル 1 個、カメラ 1 台」。"""
+    objects = len([name for name in result["actors"] if name in result["objects"]])
+    parts = [u"エフェクト %d 個" % (len(result["actors"]) - objects)]
+    if objects:
+        parts.append(u"モデル %d 個" % objects)
+    parts.append(u"カメラ %d 台" % len(result["cameras"]))
+    return u"、".join(parts)
+
+
 def import_shot(json_path, content_root=CONTENT_ROOT, open_sequence=True):
     """ショットを読み込む。戻り値は結果の dict (sequence・actors・cameras・caches・warnings など)。"""
     if unreal is None:
@@ -755,21 +766,23 @@ def import_shot(json_path, content_root=CONTENT_ROOT, open_sequence=True):
     start, end = frame_range(shot)
     models = shot.get("models")
     effects = [e for e in shot.get("effects", []) if e.get("model")]
+    objects = [o for o in shot.get("objects", []) if o.get("model")]      # エフェクト以外のモデル
     cameras = shot.get("cameras", [])
-    result = {"shot": shot_name, "destination": destination, "caches": {}, "actors": {}, "cameras": {},
+    result = {"objects": [o["name"] for o in objects], "shot": shot_name, "destination": destination, "caches": {}, "actors": {}, "cameras": {},
               "materials": {}, "material_tracks": 0, "warnings": [], "sequence": None}
-    if not effects and not cameras:
+    if not effects and not objects and not cameras:
         raise ImportError_(u"読み込む物がありません (モデルもカメラも入っていません)。"
                            u"Maya の書き出しで「モデルも書き出す」を ON にしてください")
-    steps = len(effects) * 2 + 3
+    items = effects + objects
+    steps = len(items) * 2 + 3
     with unreal.ScopedSlowTask(steps, u"Dummy Effect Maker: %s を読み込み中" % shot_name) as task:
         task.make_dialog(False)
         task.enter_progress_frame(1, u"マテリアル")
-        parent = ensure_parent_material(content_root) if effects else None
-        parents = (parent, ensure_parent_material(content_root, opaque=True)) if effects else None
+        parent = ensure_parent_material(content_root) if items else None
+        parents = (parent, ensure_parent_material(content_root, opaque=True)) if items else None
         textures = {}
         loaded = []
-        for effect in effects:
+        for effect in items:
             name = effect.get("name", "effect")
             task.enter_progress_frame(1, u"形と動き: %s" % name)
             model = effect["model"]
@@ -777,7 +790,8 @@ def import_shot(json_path, content_root=CONTENT_ROOT, open_sequence=True):
             if not os.path.isfile(abc):
                 result["warnings"].append(u"モデルのファイルがありません: %s" % abc)
                 continue
-            first, last = (models or {}).get("frames") or (start, end + 1)
+            # モデルに frames があれば、動かないモデル (1 フレーム分だけ入っている。くり返しても同じ形)
+            first, last = model.get("frames") or (models or {}).get("frames") or (start, end + 1)
             cache = import_cache(abc, destination, "GC_" + asset_name(name), int(first), int(last), models)
             by_name, tracks = {}, {}
             for material in model.get("materials", []):
@@ -822,8 +836,7 @@ def import_shot(json_path, content_root=CONTENT_ROOT, open_sequence=True):
         result["sequence"] = sequence
     for message in result["warnings"]:
         warn(message)
-    log(u"%s: エフェクト %d 個、カメラ %d 台を読み込みました → %s/LS_%s"
-        % (shot_name, len(result["actors"]), len(result["cameras"]), destination, shot_name))
+    log(u"%s: %sを読み込みました → %s/LS_%s" % (shot_name, summary(result), destination, shot_name))
     if open_sequence:
         unreal.LevelSequenceEditorBlueprintLibrary.open_level_sequence(sequence)
     return result
@@ -876,7 +889,7 @@ def main(argv=None):
         _message(u"読み込みの途中でエラーになりました (くわしくは出力ログ)。\n%s" % e)
         raise
     lines = [u"読み込みました: %s" % os.path.basename(path),
-             u"エフェクト %d 個、カメラ %d 台" % (len(result["actors"]), len(result["cameras"])),
+             summary(result),
              u"レベルシーケンス: %s/LS_%s" % (result["destination"], result["shot"])]
     if result["warnings"]:
         lines.append(u"")

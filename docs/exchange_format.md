@@ -138,6 +138,7 @@ OFF の時はどちらも無い (これまでのファイルと同じ)。形式�
 ```
 cut010.json                  ショットのファイル
 cut010_models/dfx_nuke1.abc  エフェクトごとの形と動き (Alembic)
+cut010_models/hero.abc       一緒に書き出したモデル (エフェクト以外。下の objects)
 cut010_models/*.png          テクスチャ (元の絵のコピー、または焼いた絵)
 import_to_unreal.py          Unreal Engine 用の読み込みスクリプト
 ```
@@ -165,6 +166,7 @@ import_to_unreal.py          Unreal Engine 用の読み込みスクリプト
 | 項目 | 内容 |
 | --- | --- |
 | `file` | Alembic (ショットのファイルのフォルダからの場所) |
+| `frames` | 動かないモデルの時だけ。この Alembic に入っているフレームの範囲 (`models.frames` の代わり)。1 フレーム分だけなので、くり返して使う |
 | `materials[].name` | マテリアルの名前 (Maya のシェーディンググループ)。**Alembic のフェースセットの名前**と同じ |
 | `default_material` | フェースセットの無いメッシュのマテリアル (エフェクトの中で一番多く使われている物。無ければ null) |
 | `texture` / `texture_source` | テクスチャ (ショットのフォルダからの場所。無ければ null)。`file` = 元の絵のコピー、`baked` = ランプ・ノイズなどを 128 × 128 に焼いた絵 (最初のフレームの見た目。動かない) |
@@ -180,11 +182,31 @@ import_to_unreal.py          Unreal Engine 用の読み込みスクリプト
 エフェクトの中で一番多いマテリアルは分けずに、`default_material` として伝える (インスタンスが数百個あっても速い)。
 5 角形以上の面は、書き出す間だけ三角形に分ける (Unreal Engine の Alembic の読み込みは 3・4 角形だけ)。
 
+### エフェクト以外のモデル (objects)
+
+「選択したモデルも書き出す」が ON (既定) で、キャラクター・背景などを選択して書き出した時だけ、ショットの一番上に付く。
+
+```json
+"objects": [{"name": "hero", "node": "|chars|hero", "model": {"file": "cut010_models/hero.abc", ...}}]
+```
+
+| 項目 | 内容 |
+| --- | --- |
+| `name` | 名前 (Alembic のファイル名と同じ。エフェクトの名前とも重ならない。名前空間の `:` は `_`、同じ名前は後ろに番号) |
+| `node` | 元のソフトでのパス |
+| `model` | エフェクトの `model` と同じ |
+
+- 普通のマテリアル (lambert・standardSurface など) は、色とテクスチャだけを `materials` に書く。見る向きの陰として、
+  `toon` の `range` を `[0, 1]` (なめらか)、`shade_color` を色の 0.35 倍にする
+- 動かないモデルは 1 フレーム分だけ書いて、`model.frames` に範囲を書く
+- エフェクトが 1 つも無く、`objects` だけのファイルもある (`effects` は空)
+
 ### Unreal Engine 側 (import_to_unreal.py)
 
 `/Game/DummyEffectMaker/<ショットの名前>/` に、`GC_<エフェクト>` (ジオメトリ キャッシュ)・`MI_<マテリアル>`・`T_<テクスチャ>`・
 `LS_<ショットの名前>` (レベルシーケンス) を作り、開いているレベルにアクタとカメラを置く。
 
+- `objects` も、エフェクトと同じように扱う (`GC_<名前>`・アクタ 1 つ・トラック 1 本)
 - 親マテリアルは `/Game/DummyEffectMaker/M_DummyEffect` (ライティングなし・半透明・両面) と `M_DummyEffectOpaque` (不透明)。
   パラメータは `Color` / `Opacity` / `Texture` / `UVScale` / `UVOffset` / `ShadeColor` / `ShadeMix` / `ToonStart` / `ToonEnd`、
   全体の明るさの `Brightness` (読み込みでは触らない。すでにある親マテリアルは作り直さない)

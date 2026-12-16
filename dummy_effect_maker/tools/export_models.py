@@ -36,11 +36,14 @@ _STOP_TYPES = ("expression", "time", "unitConversion", "unitToTimeConversion", "
 
 
 # ---------------------------------------------------------------- 入口
-def export_models(cmds, roots, frames, json_path, log=None):
+def export_models(cmds, roots, frames, json_path, log=None, objects=(), blocked=()):
     """roots の形と動きを書き出す。戻り値 (models, {ルートのロングネーム: model})。
 
     models はショットの一番上に書く情報、model はエフェクトごと (メッシュの無いエフェクトは入らない)。
+    objects はダミーエフェクト以外のモデルのルート (export_objects.selected_objects)。戻り値の {ルート: model} に一緒に入る。
+    blocked は、objects の下にあっても書き出さない物 (export_objects.blocked_nodes)。
     """
+    from . import export_objects as eo
     log = log or (lambda message: None)
     if not cmds.pluginInfo(ABC_PLUGIN, query=True, loaded=True):
         try:
@@ -62,6 +65,13 @@ def export_models(cmds, roots, frames, json_path, log=None):
             continue
         name = _unique(_safe_name(root.split("|")[-1]), used)
         targets.append((root, meshes, name + ".abc"))
+    for root in objects:
+        meshes = eo.object_meshes(cmds, root, blocked)
+        if meshes:
+            targets.append((root, meshes, _unique(_safe_name(root.split("|")[-1]), used) + ".abc"))
+    objects = set(objects)
+    # 動かないモデル (背景など) は 1 フレーム分だけ書く (全フレーム書くと、Unreal Engine のデータがとても大きくなる)
+    static = set(root for root, meshes, _ in targets if root in objects and eo.is_static(cmds, root, meshes))
     # 最後のフレームの次まで書く (Unreal Engine は、キャッシュの長さちょうどの時刻で頭に戻るため)
     abc_range = (frames[0], frames[-1] + 1)
     models = {"format": "alembic", "folder": folder_name, "importer": IMPORTER_NAME,
@@ -75,8 +85,10 @@ def export_models(cmds, roots, frames, json_path, log=None):
         try:
             defaults = _export_with_temporary_changes(
                 cmds, [meshes for _, meshes, _ in targets],
-                lambda: _abc_export(cmds, [(root, os.path.join(folder, name)) for root, _, name in targets],
-                                    abc_range[0], abc_range[1]))
+                lambda: _abc_export(cmds, [(root, os.path.join(folder, name), abc_range[0],
+                                            abc_range[0] + 1 if root in static else abc_range[1], root in objects)
+                                           for root, _, name in targets]),
+                [node for root in objects for node in eo.nested_blocked(root, blocked)])
             undo_on = cmds.undoInfo(query=True, state=True)
             cmds.undoInfo(stateWithoutFlush=False)   # 時間の移動は、アンドゥの履歴に残さない
             try:
@@ -84,12 +96,16 @@ def export_models(cmds, roots, frames, json_path, log=None):
                 textures = {}
                 for (root, meshes, name), default in zip(targets, defaults):
                     groups = shading_groups(cmds, meshes)
+                    describe = eo.describe_surface if root in objects else describe_material
                     out[root] = {"file": folder_name + "/" + name,
                                  "default_material": default,
-                                 "materials": [describe_material(cmds, sg, frames, folder, folder_name, textures)
+                                 "materials": [describe(cmds, sg, frames, folder, folder_name, textures)
                                                for sg in groups]}
-                    log(u"  %s: メッシュ %d 個、マテリアル %d 個 → %s"
-                        % (root.split("|")[-1], len(meshes), len(groups), name))
+                    if root in static:
+                        out[root]["frames"] = [abc_range[0], abc_range[0] + 1]
+                    log(u"  %s%s: メッシュ %d 個、マテリアル %d 個 → %s"
+                        % (root.split("|")[-1], u" (動かないモデル)" if root in static else
+                           u" (モデル)" if root in objects else u"", len(meshes), len(groups), name))
                 materials = [m for model in out.values() for m in model["materials"]]
                 fill_live(cmds, materials, frames)
                 for material in materials:
@@ -223,7 +239,7 @@ def _shapes_to_triangulate(meshes, split):
     return [first[key] for key in first if key in wanted]
 
 
-def _export_with_temporary_changes(cmds, mesh_lists, export):
+def _export_with_temporary_changes(cmds, mesh_lists, export, templates=()):
     """書き出す間だけメッシュを変えて、export() を呼び、アンドゥで元に戻す。戻り値は、エフェクトごとの既定のグループ。
 
     mesh_lists はエフェクトごとのメッシュのパスの一覧。
@@ -235,19 +251,23 @@ def _export_with_temporary_changes(cmds, mesh_lists, export):
     割り当てて、2 組に分ける。読み込み側は TWIN_SUFFIX を外した名前のマテリアルを入れる。
     インスタンスは、パスごとに分ける (1 つだけ分けても、ほかのインスタンスにはフェースセットが書かれない)。
     分けないメッシュ (エフェクトごとに一番多いグループ = 既定) は、読み込み側で既定のマテリアルになる。
+
+    templates は、モデルの下に入っているエフェクト・カメラ。書き出す間だけテンプレートにして、モデルと一緒に出ないようにする
+    (_abc_export の -renderableOnly)。
     """
     defaults, split, single = [], [], {}
     for meshes in mesh_lists:
         groups = dict((path, _mesh_groups(path)) for path in meshes)
         default, paths = plan_split(dict((path, groups[path]) for path in meshes))
         defaults.append(default)
+        chosen = set(paths)
         for path in meshes:           # meshes の順番どおりに
-            if path in set(paths):
+            if path in chosen:
                 split.append(path)
                 single[path] = groups[path][0]
     every = [path for meshes in mesh_lists for path in meshes]
     triangulate = _shapes_to_triangulate(every, split)
-    if not triangulate and not split:
+    if not triangulate and not split and not templates:
         export()
         return defaults
     was_on = cmds.undoInfo(query=True, state=True)
@@ -255,6 +275,8 @@ def _export_with_temporary_changes(cmds, mesh_lists, export):
         cmds.undoInfo(state=True)
     cmds.undoInfo(openChunk=True, chunkName="dfxExportModels")
     try:
+        for node in templates:
+            cmds.setAttr(node + ".template", True)
         for path in triangulate:
             cmds.polyTriangulate(path, constructionHistory=True)
         twins, faces = {}, {}
@@ -284,21 +306,23 @@ def _export_with_temporary_changes(cmds, mesh_lists, export):
     return defaults
 
 
-def _abc_export(cmds, jobs, start, end):
-    """jobs = [(ルート, ファイル)] を 1 回の再生で書き出す。
+def _abc_export(cmds, jobs):
+    """jobs = [(ルート, ファイル, 最初のフレーム, 最後のフレーム, 見える物だけか)] を 1 回の再生で書き出す。
+
+    「見える物だけ」(-renderableOnly) は、ずっと隠れている物とテンプレートを出さない (途中で表示が変わる物は出る)。
 
     Alembic は、日本語などの入ったパスに書けない。その時は英数字だけの一時フォルダに書いてから移す。
     """
     work = None
-    if not all(_is_ascii(path) for _, path in jobs):
+    if not all(_is_ascii(job[1]) for job in jobs):
         work = _ascii_temp_dir()
     commands, moves = [], []
-    for root, path in jobs:
+    for root, path, start, end, renderable in jobs:
         target = os.path.join(work, os.path.basename(path)) if work else path
         moves.append((target, path))
         commands.append(u'-frameRange %d %d -uvWrite -writeFaceSets -writeVisibility -worldSpace '
-                        u'-dataFormat ogawa -root %s -file "%s"'
-                        % (start, end, root, target.replace("\\", "/")))
+                        u'-dataFormat ogawa %s-root %s -file "%s"'
+                        % (start, end, u"-renderableOnly " if renderable else u"", root, target.replace("\\", "/")))
     try:
         try:
             cmds.AbcExport(jobArg=commands)

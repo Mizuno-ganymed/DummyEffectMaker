@@ -15,6 +15,7 @@ import shutil
 import sys
 import tempfile
 import traceback
+import zlib
 
 _ARGS = sys.argv[1:]
 if _ARGS and os.path.isdir(os.path.join(_ARGS[0], "dummy_effect_maker")):
@@ -7267,6 +7268,206 @@ def t62_export_models():
         cmds.fileDialog2 = orig
 
 
+def _object_material(kind, name, **attrs):
+    """モデル用のマテリアル。戻り値 (シェーダー, シェーディンググループ)。"""
+    shader = cmds.shadingNode(kind, asShader=True, name=name)
+    sg = cmds.sets(renderable=True, noSurfaceShader=True, empty=True, name=name + "SG")
+    cmds.connectAttr(shader + ".outColor", sg + ".surfaceShader")
+    for attr, value in attrs.items():
+        cmds.setAttr("%s.%s" % (shader, attr), *value, type="double3")
+    return shader, sg
+
+
+def _object_file(path):
+    """画像のノード (place2dTexture 付き)。"""
+    node = cmds.shadingNode("file", asTexture=True, isColorManaged=True)
+    place = cmds.shadingNode("place2dTexture", asUtility=True)
+    cmds.connectAttr(place + ".outUV", node + ".uvCoord")
+    cmds.connectAttr(place + ".outUvFilterSize", node + ".uvFilterSize")
+    cmds.setAttr(node + ".fileTextureName", path.replace(os.sep, "/"), type="string")
+    return node, place
+
+
+@section
+def t63_export_objects():
+    """書き出し (Unreal 用) の「選択したモデルも書き出す」: エフェクト以外のモデル。シーンは変えない。"""
+    from dummy_effect_maker.core import exchange as xc
+    from dummy_effect_maker.tools import export_models as em, export_objects as eo, export_shot as es, weather
+    tmp = tempfile.mkdtemp()
+    skin_png, leaf_png, mask_png = [os.path.join(tmp, n) for n in ("skin.png", "leaf.png", "mask.png")]
+    em.write_png(skin_png, 2, 2, [b"\xff\x00\x00\xff\x00\xff\x00\xff"] * 2)
+    em.write_png(leaf_png, 2, 2, [b"\x00\xff\x00\xff\x00\xff\x00\x00"] * 2)
+    em.write_png(mask_png, 2, 2, [b"\xff\xff\xff\xff\x00\x00\x00\xff"] * 2)
+
+    # キャラクター: 骨で曲がる円柱 (上下のふたは 20 角形)。別のシーンをリファレンスで読む (名前空間付き)
+    new_scene()
+    body = cmds.polyCylinder(name="body", height=10, subdivisionsY=6)[0]
+    shader, sg = _object_material("lambert", "skinMat")
+    tex, place = _object_file(skin_png)
+    cmds.setAttr(place + ".repeatUV", 2, 3, type="double2")
+    cmds.connectAttr(tex + ".outColor", shader + ".color")
+    cmds.sets(body, edit=True, forceElement=sg)
+    cmds.select(clear=True)
+    joints = [cmds.joint(position=(0, y, 0), name="j%d" % i) for i, y in enumerate((-5, 0, 5))]
+    cmds.skinCluster(joints, body, toSelectedBones=True)
+    for f, angle in ((1, 0), (12, 60)):
+        cmds.setKeyframe(joints[1], attribute="rotateZ", time=f, value=angle)
+    cmds.group(body, name="hero")
+    char = os.path.join(tmp, "char.ma").replace(os.sep, "/")
+    cmds.file(rename=char)
+    cmds.file(save=True, type="mayaAscii")
+
+    cam = _weather_scene(frames=(1, 12))
+    cmds.file(char, reference=True, namespace="char")
+    cmds.select(cam)
+    rain = run_tool(weather.RainTool, count=6)
+    # 動く小物。下にエフェクトが入っている
+    prop = cmds.polyCube(name="prop", ch=False)[0]
+    shader, sg = _object_material("standardSurface", "propMat", baseColor=(0.2, 0.4, 0.8))
+    cmds.sets(prop, edit=True, forceElement=sg)
+    for f, x in ((1, 0), (12, 22)):
+        cmds.setKeyframe(prop, attribute="translateX", time=f, value=x)
+    rain = cmds.parent("|" + rain, prop)[0].split("|")[-1]
+    # 動かない背景: 2 つのマテリアル、隠れた箱、値の変わらないキー、葉 (色と透明度が同じ絵 / 別の絵)
+    mats = [_object_material("blinn", "wallMat", color=(0.5, 0.25, 0.1))[1],
+            _object_material("lambert", "glassMat", transparency=(0.6, 0.6, 0.6))[1]]
+    boxes = [cmds.polyCube(name="wall%d" % i, ch=False)[0] for i in range(4)]
+    for i, box in enumerate(boxes):
+        cmds.setAttr(box + ".translateX", i * 2)
+        cmds.sets(box, edit=True, forceElement=mats[i % 2])
+    cmds.setAttr(boxes[3] + ".visibility", 0)
+    for f in (1, 12):
+        cmds.setKeyframe(boxes[0], attribute="translateY", time=f, value=1.5)
+    leaves = []
+    for name, mask in (("leafMat", None), ("maskMat", mask_png)):
+        shader, sg = _object_material("lambert", name)
+        tex, _place = _object_file(leaf_png)
+        cmds.connectAttr(tex + ".outColor", shader + ".color")
+        if mask:
+            other, _place = _object_file(mask)
+            rev = cmds.shadingNode("reverse", asUtility=True)
+            cmds.connectAttr(other + ".outColor", rev + ".input")
+            cmds.connectAttr(rev + ".output", shader + ".transparency")
+        else:
+            cmds.connectAttr(tex + ".outTransparency", shader + ".transparency")
+        leaves.append(cmds.polyPlane(name=name + "_card", ch=False, sx=2, sy=2)[0])
+        cmds.sets(leaves[-1], edit=True, forceElement=sg)
+    bg = cmds.group(boxes + leaves, name="bg")
+    # 同じ名前のモデルが 2 つ。片方は、動く物にコンストレインされている
+    twins = []
+    for i in range(2):
+        box = cmds.polyCube(name="box", ch=False)[0]
+        twins.append(cmds.ls(cmds.parent(box, cmds.group(empty=True, name="holder%d" % i))[0], long=True)[0])
+    cmds.pointConstraint("char:j2", twins[1])
+    picks = ["char:hero", prop, bg, cmds.ls("wall1", long=True)[0]] + twins + [cam]
+    cmds.currentTime(3)
+    cmds.select(picks)
+    picks = cmds.ls(selection=True, long=True)
+
+    def snapshot():
+        groups = dict((g, sorted(cmds.sets(g, query=True) or [])) for g in cmds.ls(type="shadingEngine"))
+        faces = dict((m, cmds.polyEvaluate(m, face=True)) for m in cmds.ls(type="mesh", long=True))
+        return sorted(cmds.ls()), groups, faces, [cmds.getAttr(n + ".template") for n in (rain, cam)]
+
+    before = snapshot()
+    dialog = FakeDialog()
+    orig = cmds.fileDialog2
+    cmds.fileDialog2 = dialog
+    try:
+        dialog.answer = os.path.join(tmp, "cut020")
+        shot = xc.read_shot(run_tool(es.ExportShotTool))
+        after = snapshot()
+        check("モデルも一緒に: シーンを変えない (割り当て・面の数・テンプレート・時間・選択)",
+              after == before and cmds.currentTime(query=True) == 3 and cmds.ls(selection=True, long=True) == picks
+              and not cmds.undoInfo(query=True, redoName=True), str([a == b for a, b in zip(after, before)]))
+        objects = dict((o["name"], o["model"]) for o in shot.get("objects", []))
+        check("モデルも一緒に: 選んだ物だけ (親と子は親だけ、カメラは別、同じ名前は番号付き)。エフェクトも今までどおり",
+              set(objects) == set(["char_hero", "prop", "bg", "box", "box_2"])
+              and [e["name"] for e in shot["effects"]] == [rain] and shot["effects"][0].get("model")
+              and len(shot["cameras"]) == 1, "%s / %s" % (sorted(objects), [e["name"] for e in shot["effects"]]))
+        check("モデルも一緒に: 動かない物 (値の変わらないキーも) は 1 フレーム分だけ。骨・コンストレインで動く物は全部",
+              objects["bg"].get("frames") == [1, 2] and objects["box"].get("frames") == [1, 2]
+              and not any("frames" in objects[n] for n in ("char_hero", "prop", "box_2")),
+              str(dict((n, m.get("frames")) for n, m in objects.items())))
+
+        def mats_of(name):
+            return dict((m["name"], m) for m in objects[name]["materials"])
+        skin = list(mats_of("char_hero").values())[0]
+        check("モデルのマテリアル: 色の絵をコピー、UV の繰り返し、見る向きの陰、不透明",
+              skin["texture"] == "cut020_models/skin.png" and os.path.isfile(os.path.join(tmp, skin["texture"]))
+              and list(skin["track"]["uv_repeat"]) == [2.0, 3.0] and skin["toon"] == {"range": [0.0, 1.0]}
+              and near(skin["track"]["color"], (1, 1, 1)) and near(skin["track"]["shade_color"], (eo.SHADE,) * 3)
+              and skin["opaque"] is True, str(skin))
+        blue = list(mats_of("prop").values())[0]
+        check("モデルのマテリアル: standardSurface の色", near(blue["track"]["color"], (0.2, 0.4, 0.8), 1e-5)
+              and blue["opaque"] is True and len(mats_of("prop")) == 1, str(blue))
+        b = mats_of("bg")
+        check("モデルのマテリアル: 透明度 (lambert)・同じ絵の透明度・別の絵の透明度 (焼く)",
+              set(b) == set(["wallMatSG", "glassMatSG", "leafMatSG", "maskMatSG"])
+              and abs(b["glassMatSG"]["track"]["opacity"] - 0.4) < 1e-5 and b["glassMatSG"]["opaque"] is False
+              and near(b["wallMatSG"]["track"]["color"], (0.5, 0.25, 0.1), 1e-5) and b["wallMatSG"]["opaque"] is True
+              and b["leafMatSG"]["texture_source"] == "file" and b["leafMatSG"]["opaque"] is False
+              and b["maskMatSG"]["texture_source"] == "baked" and b["maskMatSG"]["opaque"] is False, str(b))
+        png = open(os.path.join(tmp, b["maskMatSG"]["texture"]), "rb").read()
+        raw = zlib.decompress(png[png.index(b"IDAT") + 4:png.index(b"IEND") - 8])
+        size = eo.TEXTURE_BAKE_SIZE
+        row = raw[(size // 2) * (1 + size * 4) + 1:]
+        left, right = [tuple(bytearray(row[x * 4:x * 4 + 4])) for x in (size // 4, size * 3 // 4)]
+        check("モデルのマテリアル: 焼いた絵は、色は元のまま、左半分が不透明・右半分が透明",
+              bytearray(png[16:24])[2:4] == b"\x02\x00" and left[0] < 20 and left[1] > 230 and left[2] < 20
+              and left[3] > 200 and right[3] < 55, "%s %s" % (left, right))
+
+        # Alembic を読み戻して、Maya の形と比べる
+        def world(paths):
+            points = []
+            for path in paths:
+                points.extend(cmds.xform(path + ".vtx[*]", query=True, worldSpace=True, translation=True))
+            return [min(points[i::3]) for i in range(3)] + [max(points[i::3]) for i in range(3)]
+        blocked = eo.blocked_nodes(cmds, mu)
+        roots = {"char_hero": "|char:hero", "prop": "|prop", "bg": "|bg", "box_2": twins[1]}
+        want = {}
+        for f in (1, 7, 13):
+            cmds.currentTime(f)
+            for n, root in roots.items():
+                want[n, f] = world(eo.object_meshes(cmds, root, blocked))
+        count = dict((n, len(eo.object_meshes(cmds, root, blocked))) for n, root in roots.items())
+        files = dict((n, os.path.join(tmp, m["file"])) for n, m in objects.items())
+        names = open(files["char_hero"], "rb").read().count(b"skinMatSG")
+        single = objects["char_hero"]["default_material"]
+        cmds.file(new=True, force=True)
+        cmds.loadPlugin("AbcImport", quiet=True)
+        bad = []
+        for n in roots:
+            cmds.file(new=True, force=True)
+            cmds.AbcImport(files[n].replace(os.sep, "/"), mode="import")
+            meshes = cmds.ls(type="mesh", long=True)
+            if len(meshes) != count[n]:
+                bad.append((n, "メッシュの数", len(meshes), count[n]))
+            for f in (1, 7, 13):
+                cmds.currentTime(f)
+                if max(abs(a - b) for a, b in zip(world(meshes), want[n, f])) > 1e-3:
+                    bad.append((n, f, world(meshes), want[n, f]))
+        check("モデルの Alembic: 形と動きが Maya と同じ。隠れた物・下に入っているエフェクトは出ない",
+              not bad and count == {"char_hero": 1, "prop": 1, "bg": 5, "box_2": 1}, "%s %s" % (bad[:2], count))
+        check("モデルの Alembic: マテリアルが 1 つなら、既定のマテリアルとして伝わる (リファレンスの名前空間付き)",
+              single == "char:skinMatSG" == skin["name"], "%s %s %s" % (single, skin["name"], names))
+
+        # エフェクトが無いシーンでも、モデルだけ書き出せる。OFF なら今までどおり
+        _weather_scene(frames=(1, 4))
+        box = cmds.polyCube(name="solo", ch=False)[0]
+        cmds.select(box + ".f[0]")
+        dialog.answer = os.path.join(tmp, "solo")
+        shot = xc.read_shot(run_tool(es.ExportShotTool))
+        check("モデルも一緒に: エフェクトが無くても書き出せる (面の選択でも)",
+              [o["name"] for o in shot["objects"]] == ["solo"] and shot["effects"] == [])
+        check("モデルも一緒に: OFF なら、モデルは見ない", _errors_of(lambda: run_tool(es.ExportShotTool, objects=False))
+              and _errors_of(lambda: run_tool(es.ExportShotTool, models=False)))
+        cmds.select(clear=True)
+        check("モデルも一緒に: 何も選んでいなければ、エラー", _errors_of(lambda: run_tool(es.ExportShotTool)))
+    finally:
+        cmds.fileDialog2 = orig
+
+
 SECTIONS = (t01_registry, t02_create_everything, t03_undo_redo, t04_options, t05_errors,
            t06_save_and_cleanup, t07_long_travel_visibility, t08_adjust,
            t09_stretch_and_migration, t10_presets, t11_bake, t12_settings_and_ui,
@@ -7285,7 +7486,7 @@ SECTIONS = (t01_registry, t02_create_everything, t03_undo_redo, t04_options, t05
            t47_discharge, t48_wisp, t49_cloth, t50_tunnel_lines, t51_electric, t52_presets_all_types, t53_leaves,
            t54_foot_dust, t55_no_composition_guide, t56_percent_params,
            t57_delete_selected, t58_shake_weight, t59_preset_keys, t60_beam,
-           t61_crayon_texture, t62_export_models)
+           t61_crayon_texture, t62_export_models, t63_export_objects)
 for fn in SECTIONS:
     if not ONLY or any(fn.__name__.startswith(o) for o in ONLY):
         fn()
