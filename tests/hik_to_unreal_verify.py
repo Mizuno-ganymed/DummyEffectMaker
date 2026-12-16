@@ -300,7 +300,7 @@ def maya_part(work):
         result = ex.export_characters(folder, cameras=["shotCam", "sideCam"], backgrounds=listed, effects=ex.find_effects())
         alembic = ex.export_characters(os.path.join(work, "alembic", os.path.basename(folder)), [dummy],
                                        backgrounds=["crate", "cart", "stage"], moving_format="alembic")
-        anim = ex.export_characters(os.path.join(work, "anim", os.path.basename(folder)), content="anim")
+        anim = ex.export_characters(os.path.join(work, "anim", os.path.basename(folder)), content="anim", bind_pose=True)
         after = set(cmds.ls(long=True))
         check(u"Maya: シーンを変えない (ノード・選択・時刻・変更あり)", before == after
               and cmds.ls(selection=True) == [dummy] and cmds.currentTime(query=True) == 1010
@@ -312,7 +312,10 @@ def maya_part(work):
               sorted(os.listdir(folder)))
         files = sorted(os.listdir(os.path.dirname(anim["manifest"])))
         check(u"Maya: 骨の動きだけ: 動きと基準の骨格が 4 体ずつ・警告なし", len([f for f in files if f.endswith("_ref.fbx")]) == 4
-              and len([f for f in files if f.endswith(".fbx")]) == 8 and not anim["warnings"], (files, anim["warnings"]))
+              and len([f for f in files if f.endswith(".fbx")]) == 12, (files, anim["warnings"]))
+        check(u"Maya: バインドポーズの FBX が 4 つ。知らせは、スキンの無いキャラクターだけ", len([f for f in files if f.endswith("_bindpose.fbx")]) == 4
+              and [w.split(" (")[0] for w in anim["warnings"]] == ["dummyChar"]
+              and not any(c["bind_pose"] for c in result["characters"]), (files, anim["warnings"]))
         expect = {"manifest": result["manifest"], "anim": anim["manifest"], "positions": {}, "points": {}}
         for item, character in zip(found, result["characters"]):
             rows = {}
@@ -363,12 +366,119 @@ def maya_part(work):
         expect["zup"] = ex.export_characters(os.path.join(work, "zup"), [dummy], cameras=["sideCam"])["manifest"]
         expect["zup_camera"] = camera_truth("sideCam", FRAMES)
         expect["zup_bones"] = dict((str(f), cmds.getAttr("d_lhand.worldMatrix", time=f)[12:15]) for f in FRAMES)
+        expect["bind_rest"] = dict((j.split("|")[-1].split(":")[-1], list(m)[12:15]) for j, m in ex._bind_pose(
+            ex.skeleton_joints(found[0]["root"])).items())
+        bind_pose_part(work, ex, check, expect)
         save(os.path.join(work, "expect.json"), expect)
     except Exception:
         check(u"例外 (Maya)", False, traceback.format_exc())
     finally:
         save(os.path.join(work, "results_maya.json"), results)
         maya.standalone.uninitialize()
+
+
+def bind_pose_part(work, ex, check, expect):
+    """バインドポーズの FBX: 動いている途中から書き出して、Maya に読み直し、バインドした時に記録した形と比べる。"""
+    from maya import cmds
+    cmds.file(new=True, force=True)
+    cmds.upAxis(axis="y")
+    joints = {}
+    for name, hik, parent, pos in (("root", "Hips", None, (0, 100, 0)), ("spine", "Spine", "root", (0, 20, 0)),
+                                   ("head", "Head", "spine", (0, 40, 0)), ("head_end", None, "head", (0, 20, 0)),
+                                   ("arm", "LeftArm", "spine", (20, 30, 0)), ("hand", "LeftHand", "arm", (40, 0, 0))):
+        joints[name] = cmds.createNode("joint", name=name, **({"parent": parent} if parent else {}))
+        cmds.setAttr(name + ".translate", *pos)
+    character = cmds.createNode("HIKCharacterNode", name="tester")
+    for name, hik in (("root", "Hips"), ("spine", "Spine"), ("head", "Head"), ("arm", "LeftArm"), ("hand", "LeftHand")):
+        cmds.addAttr(name, longName="Character", attributeType="message")
+        cmds.connectAttr(name + ".Character", "%s.%s" % (character, hik))
+    points = lambda path: cmds.xform(path + ".vtx[*]", query=True, worldSpace=True, translation=True)
+    # 体: ブレンドシェイプ (値 0.5) → スキン。トランスフォームは回してある
+    body = cmds.polyCylinder(name="body", radius=8, height=70, sy=12, ch=False)[0]
+    cmds.setAttr(body + ".translate", 0, 130, 0)
+    cmds.setAttr(body + ".rotateY", 30)
+    smile = cmds.duplicate(body, name="smile")[0]
+    cmds.move(0, 0, 15, smile + ".vtx[0:19]", relative=True, objectSpace=True)
+    smiled = points(smile)
+    face = cmds.blendShape(smile, body, name="face")[0]
+    cmds.delete(smile)
+    rest = {"body": points(body)}
+    cmds.skinCluster(["root", "spine", "head"], body, toSelectedBones=True, maximumInfluences=3)
+    cmds.setAttr(face + ".smile", 0.5)
+    # 骨に直接置いた物
+    hat = cmds.parent(cmds.polyCube(name="hat", width=20, height=5, depth=20, ch=False)[0], "head", relative=True)[0]
+    cmds.setAttr(hat + ".translateY", 15)
+    rest["hat"] = points(hat)
+    # 袖: 腕を下ろしたポーズでバインドした物 (体とはバインドのポーズが違う)
+    straight = cmds.polyCylinder(name="sleeve", radius=4, height=40, sy=10, axis=(1, 0, 0), ch=False)[0]
+    cmds.setAttr(straight + ".translate", 40, 150, 0)
+    rest["sleeve"] = points(straight)
+    cmds.skinCluster(["arm"], straight, toSelectedBones=True)
+    cmds.setAttr("arm.rotateZ", -60)
+    lowered = points(straight)
+    cmds.delete(straight)
+    sleeve = cmds.polyCylinder(name="sleeve", radius=4, height=40, sy=10, axis=(1, 0, 0), ch=False)[0]
+    for i in range(len(lowered) // 3):
+        cmds.xform("%s.vtx[%d]" % (sleeve, i), worldSpace=True, translation=lowered[i * 3:i * 3 + 3])
+    cmds.skinCluster(["arm", "hand"], sleeve, toSelectedBones=True)
+    skeleton = dict((j, cmds.xform(j, query=True, worldSpace=True, translation=True)) for j in joints if j not in ("arm", "hand"))
+    for joint, turn in (("root", (10, 40, 0)), ("spine", (0, 0, 25)), ("head", (30, 0, 0)), ("arm", (0, 20, 45))):
+        for axis, value in zip("XYZ", turn):
+            cmds.setKeyframe(joint, attribute="rotate" + axis, time=1, value=value)
+            cmds.setKeyframe(joint, attribute="rotate" + axis, time=5, value=value * 2)
+    cmds.setKeyframe("root", attribute="translateX", time=1, value=300)
+    cmds.select(body)
+    before, posed = set(cmds.ls(long=True)), points(body)
+    folder = os.path.join(work, "bind")
+    result = ex.export_characters(folder, start=1, end=5, bind_pose=True)
+    check(u"バインドポーズ: シーンを変えない (一番上の骨の名前がぶつかっても、元に戻る)", set(cmds.ls(long=True)) == before
+          and points(body) == posed and not result["warnings"], (set(cmds.ls(long=True)) ^ before, result["warnings"]))
+    path = os.path.join(folder, result["characters"][0]["bind_pose"]).replace("\\", "/")
+    expect["bind_fbx"] = path
+    cmds.file(new=True, force=True)
+    cmds.file(path, i=True, type="FBX")
+    check(u"バインドポーズ: 骨の名前と階層が元と同じ・動きは入らない", cmds.ls("root", long=True) == ["|root"]
+          and sorted(cmds.ls(type="joint")) == sorted(joints) and cmds.ls("hand", long=True) == ["|root|spine|arm|hand"]
+          and not cmds.ls(type="animCurveTL") and not cmds.ls(type="animCurveTA"), cmds.ls(type="joint", long=True))
+    apart = lambda a, b: max(abs(p - q) for p, q in zip(a, b)) if len(a) == len(b) else 1e9
+    far = dict((j, apart(cmds.xform(j, query=True, worldSpace=True, translation=True), p)) for j, p in skeleton.items())
+    check(u"バインドポーズ: 骨の位置がバインドした時と同じ", max(far.values()) < 0.001, far)
+    # 腕のバインドのポーズは袖 (下ろした方) の物。袖はその時の形のまま
+    rest["sleeve"] = lowered
+    far = dict((name, apart(points(name), p)) for name, p in rest.items())
+    check(u"バインドポーズ: メッシュの形がバインドした時と同じ (表情の値も抜ける)", max(far.values()) < 0.001, far)
+    shape = (cmds.ls(type="blendShape") or [None])[0]
+    names = cmds.listAttr(shape + ".weight", multi=True) if shape else []
+    if names:
+        cmds.setAttr("%s.%s" % (shape, names[0]), 1.0)
+    check(u"バインドポーズ: ブレンドシェイプが使える", [n.split(".")[-1] for n in names] == ["smile"]
+          and apart(points("body"), smiled) < 0.001, (names, apart(points("body"), smiled)))
+    if shape and names:
+        cmds.setAttr("%s.%s" % (shape, names[0]), 0.0)
+    start = points("hat") + points("sleeve")
+    cmds.setAttr("arm.translateX", cmds.getAttr("arm.translateX") + 10)
+    cmds.setAttr("head.translateX", cmds.getAttr("head.translateX") + 10)
+    moved = max(abs(a - b) for a, b in zip(start, points("hat") + points("sleeve")))
+    check(u"バインドポーズ: 骨を動かすとメッシュも動く", 9.0 < moved < 11.0, moved)
+    # バインドのポーズが違うメッシュ同士: 同じ骨に付いた 2 つを、1 つのポーズにそろえる
+    cmds.file(new=True, force=True)
+    cmds.createNode("joint", name="root")
+    cmds.createNode("joint", name="tip", parent="root")
+    cmds.setAttr("tip.translateX", 10)
+    character = cmds.createNode("HIKCharacterNode", name="tester")
+    cmds.addAttr("root", longName="Character", attributeType="message")
+    cmds.connectAttr("root.Character", character + ".Hips")
+    for name, turn in (("one", 0), ("two", 50)):
+        cmds.setAttr("root.rotateZ", turn)
+        cmds.polyCube(name=name, width=20, ch=False)
+        cmds.xform(name, worldSpace=True, matrix=cmds.getAttr("root.worldMatrix[0]"))
+        cmds.skinCluster(["root", "tip"], name, toSelectedBones=True)
+    cmds.setAttr("root.rotateZ", 80)
+    result = ex.export_characters(os.path.join(work, "bind2"), start=1, end=2, bind_pose=True)
+    cmds.file(new=True, force=True)
+    cmds.file(os.path.join(work, "bind2", result["characters"][0]["bind_pose"]), i=True, type="FBX")
+    check(u"バインドポーズ: 別のポーズでバインドしたメッシュも、骨格のポーズにそろう", apart(points("one"), points("two")) < 0.001,
+          (points("one")[:6], points("two")[:6]))
 
 
 # ================================================================ Unreal Engine の中
@@ -695,6 +805,39 @@ def unreal_steps(work, results):
                   sorted(turns, reverse=True)[:8])
             check(u"[骨だけ %s] %s: 立ち位置が Maya と同じ (1 cm 以内)" % (mode, name), max(places)[0] < 1.0, places)
             check(u"[骨だけ %s] %s: 軸足の高さが 4 cm 以内" % (mode, name), all(abs(a - b) < 4.0 for a, b, _ in feet), feet)
+    # バインドポーズの FBX を完成モデルとして読み込む
+    def bone_errors(mesh_, truth):
+        info, world = imp.skeleton_info(mesh_), {}
+        rig_ = unreal.IKRigController.get_controller(unreal.new_object(unreal.IKRigDefinition))
+        rig_.set_skeletal_mesh(mesh_)
+        for bone in info:
+            p = rig_.get_ref_pose_transform_of_bone(bone).translation
+            world[bone] = (p.x, p.z, p.y)
+        return max([(max(abs(a - b) for a, b in zip(world[b_], p)) if b_ in world else 1e9, b_) for b_, p in truth.items()])
+
+    bound = imp._import(os.path.join(os.path.dirname(expect["anim"]), "a_rp_eric_rigged_bindpose.fbx"), "/Game/BindPose",
+                        imp._pipeline(), unreal.SkeletalMesh)
+    morph = imp._import(expect["bind_fbx"], "/Game/BindPoseTest", imp._pipeline(), unreal.SkeletalMesh)
+    yield
+    check(u"バインドポーズ: Unreal の基準のポーズが Maya のバインドポーズと同じ", bound is not None
+          and bone_errors(bound, expect["bind_rest"])[0] < 0.01, bound and bone_errors(bound, expect["bind_rest"]))
+    # メッシュ付きの FBX では、骨格と同じグループにあるメッシュのノードも骨になる。バインドポーズの方は骨だけ
+    extra = bound and set(imp.skeleton_info(bound)) ^ set(imp.skeleton_info(unreal.load_asset(models["a_rp_eric_rigged"])))
+    check(u"バインドポーズ: 骨の名前がメッシュ付きの FBX と同じ (メッシュのノードは除く)",
+          extra == set(["renderpeople_eric_rigged_geo"]), extra)
+    names = [str(n) for n in morph.get_all_morph_target_names()] if morph else []
+    check(u"バインドポーズ: Unreal でブレンドシェイプがモーフになる", names == ["smile"], names)
+    if bound:
+        res = imp.import_characters(expect["anim"], "none", content_root="/Game/OnBindPose",
+                                    models={"a_rp_eric_rigged": bound.get_path_name().split(".")[0]})
+        raw = {}
+        for _ in play(res["sequence"], positions, {}, raw):
+            yield
+        rows = raw.get(bound.get_name(), {})
+        value = max([(sum((x - y) ** 2 for x, y in zip(rows[f][b], p)) ** 0.5 if b in rows[f] else 1e9, b, f)
+                     for f in rows for b, p in positions["a_rp_eric_rigged"][str(f)].items()] or [(1e9, "", 0)])
+        check(u"バインドポーズ: 完成モデルとして選ぶと、動きが Maya と同じ (0.05 cm 以内)",
+              res["methods"]["a_rp_eric_rigged"] == "direct" and value[0] < 0.05, (res["methods"], value))
     check(u"[骨だけ] 完成モデルのスケルトンを変えない", skeletons == dict(
         (k, len(imp.skeleton_info(unreal.load_asset(v)))) for k, v in models.items()), skeletons)
     check(u"[骨だけ] 読み込み直しで Retargeter を作り直さない", len([

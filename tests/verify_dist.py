@@ -220,7 +220,8 @@ def run_maya_hik_to_unreal(tmp):
     cmds.setKeyframe("crate", attribute="translateX", time=1, value=0)
     cmds.setKeyframe("crate", attribute="translateX", time=3, value=50)
     for content in ("mesh", "anim"):
-        maya_export.export_characters(folder, start=1, end=3, content=content, backgrounds=maya_export.find_backgrounds())
+        maya_export.export_characters(folder, start=1, end=3, content=content, backgrounds=maya_export.find_backgrounds(),
+                                      bind_pose=True)
     check("HumanIK → Unreal: BG も書き出せる (動く物も FBX)", all(
         os.path.isfile(os.path.join(folder, "bg", name)) for name in ("wall.fbx", "crate.fbx"))
           and not os.path.isdir(os.path.join(folder, "cache")))
@@ -229,7 +230,7 @@ def run_maya_hik_to_unreal(tmp):
           os.path.isfile(os.path.join(folder, "cache", "scene_models", "crate.abc"))
           and os.path.isfile(os.path.join(folder, "cache", "import_DFX_to_unreal.py")))
     check("HumanIK → Unreal: 入れたツールで書き出せて、Unreal 用のスクリプトも付く",
-          set(os.listdir(folder)) >= set(("distChar.fbx", "distChar_ref.fbx", "hik_characters.json",
+          set(os.listdir(folder)) >= set(("distChar.fbx", "distChar_ref.fbx", "distChar_bindpose.fbx", "hik_characters.json",
                                           "import_hik_to_unreal.py")), str(sorted(os.listdir(folder))))
     check("HumanIK → Unreal: ほかのツールを読み込まずに動く",
           not loaded("dummy_effect_maker") and not loaded("composition_guide"))

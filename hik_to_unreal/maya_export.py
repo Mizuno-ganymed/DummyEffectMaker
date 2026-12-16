@@ -11,6 +11,7 @@
 書き出し先にできる物:
     <キャラクター>.fbx     キャラクターごと (毎フレームにベイクした動き + スケルトン。「メッシュも」ならメッシュも)
     <キャラクター>_ref.fbx 「骨の動きだけ」の時: 基準のポーズ (HumanIK の T ポーズ) の骨格。Unreal の完成モデルへ動きを移す時に使う
+    <キャラクター>_bindpose.fbx  選んだ時: バインドポーズのモデル (骨格 + メッシュ。動きなし)。Unreal の読み込みスクリプトは使わない
     bg/<BG>.fbx            BG (選んだ時。グループごと。動く物は、部品ごとの骨に動きを移した物)
     cache/                 Dummy Effect Maker のエフェクトと、FBX にできない動く BG (形と動きの Alembic・テクスチャ・読み込みの部品)
     hik_characters.json    フレーム範囲・fps・キャラクター・BG・エフェクトの一覧・カメラ (位置・向き・焦点距離を毎フレーム) (Unreal 側のスクリプトが読む)
@@ -39,6 +40,7 @@ WINDOW = "hikToUnrealWindow"
 TAIL = 2      # 終わりに足すフレーム数。Unreal はアニメーションの長さちょうどの時刻で先頭のポーズに戻るので、余分に書く
 PROXY_SUFFIX = "_hikProxy"
 REF_SUFFIX = "_ref"
+BIND_SUFFIX = "_bindpose"
 REF_NAMESPACE = "hikRefTemp"
 BG_FOLDER = "bg"             # BG の FBX
 CACHE_FOLDER = "cache"       # エフェクトと、動く BG の Alembic
@@ -264,9 +266,21 @@ def _bind_pose(joints):
     return result
 
 
-def rest_matrices(item, joints):
-    """基準のポーズ [(ノード, ワールド行列)] を、上の階層から順に。骨格の上のグループも入る (Unreal では骨になるため)。"""
-    stance, bind = _stance(item["node"], item["bones"]), _bind_pose(joints)
+def _saved_pose(node):
+    """Maya がジョイントに覚えているバインドポーズ (ワールド行列)。無ければ None。"""
+    plug = node + ".bindPose"
+    if cmds.nodeType(node) != "joint" or not cmds.listConnections(plug, source=True, destination=False):
+        return None
+    return om.MMatrix(cmds.getAttr(plug))
+
+
+def rest_matrices(item, joints, bind_pose=False):
+    """基準のポーズ [(ノード, ワールド行列)] を、上の階層から順に。骨格の上のグループも入る (Unreal では骨になるため)。
+
+    bind_pose  HumanIK の T ポーズではなく、スキニングした時のポーズにする (スキニングが無ければ T ポーズ)
+    """
+    bind = _bind_pose(joints)
+    stance = bind if bind and bind_pose else _stance(item["node"], item["bones"])
     above = list(reversed(_parents(item["root"])))
     nodes = set(joints)
     for joint in joints:
@@ -285,6 +299,8 @@ def rest_matrices(item, joints):
             up = node.rsplit("|", 1)[0]
             if node in bind and up in bind:
                 local = bind[node] * bind[up].inverse()
+            elif bind_pose and _saved_pose(node) and _saved_pose(up):      # スキニングされていない骨 (指先など)
+                local = _saved_pose(node) * _saved_pose(up).inverse()
             elif cmds.nodeType(node) == "joint":      # 回転 0 (ジョイントの向きだけ) が作った時のポーズ
                 local = om.MTransformationMatrix()
                 local.setRotation(om.MEulerRotation([om.MAngle(v, om.MAngle.kDegrees).asRadians()
@@ -300,13 +316,11 @@ def rest_matrices(item, joints):
     return result
 
 
-def make_reference(item, joints):
-    """基準のポーズの骨格を、仮のノードで作る (元の骨格は触らない)。戻り値は (一番上のノード, 書き出すノード)。"""
+def _copy_skeleton(rest):
+    """rest_matrices の骨格を、仮のノードで作る (元の骨格は触らない)。戻り値は {元のノード: 仮のノード} (上の階層から順)。"""
     if not cmds.namespace(exists=":" + REF_NAMESPACE):
         cmds.namespace(add=":" + REF_NAMESPACE)
-    made, new_joints, top = {}, [], None
-    rest = rest_matrices(item, joints)
-    worlds = dict(rest)
+    made, worlds = {}, dict(rest)
     for node, matrix in rest:
         up = node.rsplit("|", 1)[0]
         kind = "joint" if cmds.nodeType(node) == "joint" else "transform"
@@ -315,11 +329,16 @@ def make_reference(item, joints):
                                     skipSelect=True, **options))
         if kind == "joint":
             cmds.setAttr(new + ".segmentScaleCompensate", False)
-            new_joints.append(new)
         local = matrix * worlds[up].inverse() if up in worlds else matrix
         cmds.xform(new, objectSpace=True, matrix=list(local))
         made[node] = new
-        top = top or new
+    return made
+
+
+def make_reference(item, joints, bind_pose=False):
+    """基準のポーズの骨格に、仮のメッシュを付けた物を作る。戻り値は (一番上のノード, 書き出すノード)。"""
+    nodes = list(_copy_skeleton(rest_matrices(item, joints, bind_pose)).values())
+    top, new_joints = nodes[0], [n for n in nodes if cmds.nodeType(n) == "joint"]
     points = [cmds.xform(j, query=True, worldSpace=True, translation=True) for j in new_joints]
     height = max(max(p[a] for p in points) - min(p[a] for p in points) for a in range(3)) or 100.0
     return top, new_joints + make_proxies(new_joints, height)
@@ -330,6 +349,220 @@ def _remove_reference(top):
         cmds.delete(top)
     if cmds.namespace(exists=":" + REF_NAMESPACE):
         cmds.namespace(removeNamespace=":" + REF_NAMESPACE, deleteNamespaceContent=True)
+
+
+# ================================================================ バインドポーズの FBX
+def _shape_targets(cluster, shape):
+    """スキンより手前のブレンドシェイプの [(ノード, 名前, 今の値, {強さ: {頂点: ずれ}})]。ずれはメッシュの空間。"""
+    skin = cmds.listConnections(cluster + ".input[%d].inputGeometry" % _geometry_index(cluster, shape),
+                                source=True, destination=False, plugs=True) or []
+    result = []
+    for node in cmds.ls(cmds.listHistory(skin[0].split(".")[0], pruneDagObjects=True) if skin else [], type="blendShape") or []:
+        envelope = cmds.getAttr(node + ".envelope")
+        names = cmds.aliasAttr(node, query=True) or []
+        names = dict(zip(names[1::2], names[::2]))
+        for index in cmds.getAttr(node + ".weight", multiIndices=True) or []:
+            group = "%s.inputTarget[0].inputTargetGroup[%d]" % (node, index)
+            mask = dict((i, cmds.getAttr("%s.targetWeights[%d]" % (group, i)))
+                        for i in cmds.getAttr(group + ".targetWeights", multiIndices=True) or [])
+            steps = {}
+            for item in cmds.getAttr(group + ".inputTargetItem", multiIndices=True) or []:
+                plug = "%s.inputTargetItem[%d]" % (group, item)
+                offsets = cmds.getAttr(plug + ".inputPointsTarget") or []
+                ids = []
+                for text in cmds.getAttr(plug + ".inputComponentsTarget") or []:
+                    first, _, last = text[text.index("[") + 1:-1].partition(":")
+                    ids += range(int(first), int(last or first) + 1)
+                steps[(item - 5000) / 1000.0] = dict((i, om.MVector(*o[:3]) * mask.get(i, 1.0)) for i, o in zip(ids, offsets))
+            if any(steps.values()):
+                result.append((node, names.get("weight[%d]" % index, "target%d" % index),
+                               cmds.getAttr("%s.weight[%d]" % (node, index)) * envelope, steps))
+    return result
+
+
+def _geometry_index(cluster, shape):
+    import maya.api.OpenMayaAnim as oma
+    return oma.MFnSkinCluster(om.MSelectionList().add(cluster).getDependNode(0)).indexForOutputShape(_dag(shape).node())
+
+
+def _shape_offsets(value, steps):
+    """ブレンドシェイプの値が value の時の {頂点: ずれ} (中間の形は、間を直線でつなぐ)。"""
+    keys = sorted(set(steps) | set([0.0]))
+    if len(keys) < 2 or not value:
+        return {}
+    high = next((i for i in range(1, len(keys)) if value <= keys[i]), len(keys) - 1)
+    a, b = keys[high - 1], keys[high]
+    ratio, low, up = (value - a) / (b - a), steps.get(a, {}), steps.get(b, {})
+    zero = om.MVector()
+    return dict((i, low.get(i, zero) * (1.0 - ratio) + up.get(i, zero) * ratio) for i in set(low) | set(up))
+
+
+def _bind_mesh(path, made, worlds, notes):
+    """スキニングされたメッシュの写しを、バインドポーズの骨格 (made) にスキニングする。戻り値はトランスフォーム。"""
+    name, shape = path.split("|")[-1].split(":")[-1], _mesh_shape(path)
+    skins = cmds.ls(cmds.listHistory(shape, pruneDagObjects=True) or [], type="skinCluster") or []
+    if len(skins) > 1:
+        notes.append(u"%s: スキンが重なっているので、1 つだけ使いました" % name)
+    cluster = skins[0]
+    data, count, influences, weights = _skin_data(cluster, shape)
+    if om.MFnMesh(_dag(shape)).numVertices != count:
+        notes.append(u"%s: スキンの後でポリゴンの数が変わっています。変わる前の形を書き出しました" % name)
+    shapes = _shape_targets(cluster, shape)
+    copied = _copy_mesh(name, shape, data, om.MMatrix())
+    mesh = om.MFnMesh(_dag(_mesh_shape(copied)))
+    points = [om.MVector(p) for p in mesh.getPoints()]      # ブレンドシェイプの今の値を引いて、元の形に戻す
+    for _, _, value, steps in shapes:
+        for i, offset in _shape_offsets(value, steps).items():
+            points[i] = points[i] - offset
+    geometry = om.MMatrix(cmds.getAttr(cluster + ".geomMatrix"))
+    import maya.api.OpenMayaAnim as oma
+    skin = oma.MFnSkinCluster(om.MSelectionList().add(cluster).getDependNode(0))
+    bones, moves, outside = [], [], []
+    for index, node in enumerate(influences):
+        logical = skin.indexForInfluenceObject(_dag(node))
+        before = om.MMatrix(cmds.getAttr("%s.bindPreMatrix[%d]" % (cluster, logical)))
+        bone = next((p for p in [node] + _parents(node) if p in made and cmds.nodeType(made[p]) == "joint"), None)
+        if bone is None:
+            outside.append(node)
+            bone = next(p for p in made if cmds.nodeType(made[p]) == "joint")
+        bones.append(bone)
+        # メッシュごとにバインドした時のポーズが違う時は、骨格のポーズに合わせて形も動かす
+        moves.append(before * worlds[node] if node in worlds else om.MMatrix())
+    if outside:
+        notes.append(u"%s: 骨格の外のジョイントのウェイトは、一番上の骨に付けました: %s"
+                     % (name, u", ".join(n.split("|")[-1] for n in outside[:5])))
+    width = len(influences)
+    same = all(m.isEquivalent(om.MMatrix(), 1e-3) for m in moves)
+
+    def blend(i):
+        """頂点 i を、バインドした時の形からワールドの形にする行列。"""
+        if same:
+            return geometry
+        total, rows = sum(weights[i * width:(i + 1) * width]), [0.0] * 16
+        for j in range(width):
+            w = weights[i * width + j]
+            if w:
+                for k, v in enumerate(moves[j]):
+                    rows[k] += v * w / total
+        return geometry * om.MMatrix(rows) if total else geometry
+
+    matrices = [geometry] * count if same else [blend(i) for i in range(count)]
+    normals = None
+    if any(mesh.isNormalLocked(i) for i in range(mesh.numNormals)):
+        table, (counts, ids), corners = mesh.getNormals(), mesh.getNormalIds(), mesh.getVertices()[1]
+        one = geometry.inverse().transpose()
+        turns = dict((v, one if same else matrices[v].inverse().transpose()) for v in set(corners))
+        normals = ([(om.MVector(table[n]) * turns[v]).normal() for n, v in zip(ids, corners)],
+                   [f for f, c in enumerate(counts) for _ in range(c)], corners)
+    world = [om.MPoint(p) * m for p, m in zip(points, matrices)]
+    mesh.setPoints(om.MPointArray(world))
+    if normals:
+        mesh.setFaceVertexNormals(*normals)
+    mesh.updateSurface()
+    _copy_shapes(copied, shapes, world, matrices, notes)
+    used = [b for b in made if b in bones]
+    table = [0.0] * (count * len(used))
+    columns = [used.index(b) for b in bones]
+    for i in range(count):
+        for j in range(width):
+            w = weights[i * width + j]
+            if w:
+                table[i * len(used) + columns[j]] += w
+    mine = _bind_skin(copied, [made[b] for b in used], table)
+    cmds.setAttr(mine + ".skinningMethod", cmds.getAttr(cluster + ".skinningMethod"))
+    return copied
+
+
+def _copy_shapes(copied, shapes, world, matrices, notes):
+    """ブレンドシェイプを、写しのメッシュに付ける (値は 0)。"""
+    made = {}
+    for node, name, _, steps in shapes:
+        offsets = steps[1.0] if 1.0 in steps else steps[max(steps)]
+        if len(steps) > 1:
+            notes.append(u"%s: ブレンドシェイプの途中の形 (インビトウィーン) は入りません" % name)
+        target = _long(cmds.duplicate(copied, name=name)[0])
+        points = list(world)
+        for i, offset in offsets.items():
+            points[i] = world[i] + offset * matrices[i]
+        om.MFnMesh(_dag(_mesh_shape(target))).setPoints(om.MPointArray(points))
+        made.setdefault(node, []).append((target, name))
+    for node, targets in made.items():
+        label = node.split(":")[-1]
+        new = cmds.blendShape([t for t, _ in targets] + [copied], name=":%s:%s" % (REF_NAMESPACE, label))[0]
+        for index, (_, name) in enumerate(targets):
+            if cmds.aliasAttr("%s.weight[%d]" % (new, index), query=True) != name:
+                cmds.aliasAttr(name, "%s.weight[%d]" % (new, index))
+        cmds.delete([t for t, _ in targets])
+        if not cmds.objExists(":" + label):
+            cmds.rename(new, ":" + label)
+
+
+def _export_bind_pose(path, item, joints, meshes):
+    """バインドポーズのモデル (骨格 + メッシュ。動きなし) を書き出す。元の骨格・メッシュは触らない。戻り値は注意の一覧。"""
+    notes, moved, tops = [], [], []
+    identifier = lambda node: cmds.ls(node, uuid=True)[0]
+    here = lambda uuid: cmds.ls(uuid, long=True)[0]
+    cmds.undoInfo(stateWithoutFlush=False)
+    try:
+        if not cmds.namespace(exists=":" + REF_NAMESPACE):
+            cmds.namespace(add=":" + REF_NAMESPACE)
+        cmds.namespace(set=":" + REF_NAMESPACE)
+        if not _bind_pose(joints):
+            notes.append(u"スキニングされていないので、HumanIK の T ポーズで書き出しました")
+        if not meshes:
+            top, _ = make_reference(item, joints, True)
+            tops.append(identifier(top))
+        else:
+            rest = rest_matrices(item, joints, True)
+            made, worlds = _copy_skeleton(rest), dict(rest)
+            tops.append(identifier(next(iter(made.values()))))
+            skinned = set(character_meshes(joints)[0])
+            group = None
+            for mesh in meshes:
+                if mesh in skinned:
+                    if group is None:
+                        group = _long(cmds.createNode("transform", name=":%s:%s_mesh" % (REF_NAMESPACE, item["name"]), skipSelect=True))
+                        tops.append(identifier(group))
+                    cmds.parent(_bind_mesh(mesh, made, worlds, notes), group)
+                else:      # 骨の下に直接置いた物は、同じ骨の下に置く
+                    bone = next(p for p in _parents(mesh) if p in made)
+                    data = om.MSelectionList().add(_mesh_shape(mesh) + ".outMesh").getPlug(0).asMObject()
+                    copied = _copy_mesh(mesh.split("|")[-1].split(":")[-1], _mesh_shape(mesh), data, om.MMatrix())
+                    copied = _long(cmds.parent(copied, made[bone], relative=True)[0])
+                    cmds.xform(copied, objectSpace=True, matrix=list(
+                        _dag(mesh).inclusiveMatrix() * _dag(bone).inclusiveMatrix().inverse()))
+        # 仮の名前空間を外して、元と同じ骨の名前にする。一番上で名前がぶつかる物は、書き出す間だけ別の名前にする
+        cmds.namespace(set=":")
+        for uuid in tops:
+            clean = here(uuid).split("|")[-1].split(":")[-1]
+            if cmds.objExists("|" + clean):
+                if cmds.referenceQuery("|" + clean, isNodeReferenced=True) or cmds.lockNode("|" + clean, query=True)[0]:
+                    notes.append(u"%s: 同じ名前の物があるので、名前の前に %s: が付きました" % (clean, REF_NAMESPACE))
+                    continue
+                moved.append((identifier("|" + clean), clean))
+                cmds.rename("|" + clean, ":%s_hikMoved" % clean)
+            cmds.rename(here(uuid), ":" + clean)
+        for uuid in tops:
+            for child in sorted(cmds.listRelatives(here(uuid), allDescendents=True, fullPath=True, type="transform") or [],
+                                key=lambda n: -n.count("|")):
+                cmds.rename(child, ":" + child.split("|")[-1].split(":")[-1])
+        nodes = []
+        for uuid in tops:
+            nodes += cmds.listRelatives(here(uuid), allDescendents=True, fullPath=True, type="transform") or []
+            if cmds.nodeType(here(uuid)) == "joint":
+                nodes.append(here(uuid))
+        _fbx("FBXExportBakeComplexAnimation -v false")
+        _export_fbx(path, nodes)
+    finally:
+        _fbx("FBXExportBakeComplexAnimation -v true")
+        cmds.namespace(set=":")
+        for uuid in tops:
+            if cmds.ls(uuid):
+                cmds.delete(here(uuid))
+        _remove_reference(None)
+        for uuid, name in moved:
+            cmds.rename(here(uuid), ":" + name)
+    return notes
 
 
 # ================================================================ BG とエフェクト
@@ -508,6 +741,70 @@ def _raw_points(shape):
     return ctypes.string_at(int(mesh.getRawPoints()), mesh.numVertices() * 12)
 
 
+def _copy_mesh(name, shape, data, matrix):
+    """メッシュ (data) の写しを、matrix で動かした位置で作る。マテリアルは shape と同じ。戻り値はトランスフォーム。"""
+    transform = _long(cmds.createNode("transform", name=":%s:%s" % (REF_NAMESPACE, name), skipSelect=True))
+    om.MFnMesh().copy(data, om.MSelectionList().add(transform).getDependNode(0))
+    copied = _mesh_shape(transform)
+    flipped = matrix.det3x3() < 0
+    if flipped:
+        cmds.polyNormal(copied, normalMode=0, userNormalMode=1, constructionHistory=False)
+    mesh = om.MFnMesh(_dag(copied))
+    normals = None
+    if any(mesh.isNormalLocked(i) for i in range(mesh.numNormals)):
+        turn = matrix.inverse().transpose()
+        table = [(om.MVector(n) * turn).normal() * (-1.0 if flipped else 1.0) for n in mesh.getNormals()]
+        counts, ids = mesh.getNormalIds()
+        normals = ([table[i] for i in ids], [f for f, c in enumerate(counts) for _ in range(c)], mesh.getVertices()[1])
+    mesh.setPoints(om.MPointArray([p * matrix for p in mesh.getPoints()]))
+    if normals:
+        mesh.setFaceVertexNormals(*normals)
+    mesh.updateSurface()
+    source = _dag(shape)
+    shaders, faces = om.MFnMesh(source).getConnectedShaders(source.instanceNumber())
+    groups = [om.MFnDependencyNode(s).name() for s in shaders] or ["initialShadingGroup"]
+    if len(groups) == 1 or len(faces) != mesh.numPolygons:
+        cmds.sets(copied, edit=True, forceElement=groups[0])
+    else:
+        for index, group in enumerate(groups):
+            mine = ["%s.f[%d]" % (transform, i) for i, g in enumerate(faces) if g == index]
+            if mine:
+                cmds.sets(mine, edit=True, forceElement=group)
+    return transform
+
+
+def _skin_data(cluster, shape):
+    """スキンの (元の形, 頂点数, インフルエンスのパス, ウェイト)。ウェイトは 頂点数 × インフルエンス数。"""
+    import maya.api.OpenMayaAnim as oma
+    skin = oma.MFnSkinCluster(om.MSelectionList().add(cluster).getDependNode(0))
+    source = _dag(shape)
+    plug = "%s.input[%d].inputGeometry" % (cluster, skin.indexForOutputShape(source.node()))
+    data = om.MSelectionList().add(plug).getPlug(0).asMObject()
+    count = om.MFnMesh(data).numVertices
+    return data, count, [p.fullPathName() for p in skin.influenceObjects()], skin.getWeights(source, _vertices(count))[0]
+
+
+def _vertices(count):
+    component = om.MFnSingleIndexedComponent()
+    vertices = component.create(om.MFn.kMeshVertComponent)
+    component.setCompleteData(count)
+    return vertices
+
+
+def _bind_skin(copied, joints, weights=None):
+    """写しのメッシュを joints にスキニングする。weights は 頂点数 × joints の数。戻り値は skinCluster。"""
+    import maya.api.OpenMayaAnim as oma
+    cluster = cmds.skinCluster(joints, copied, toSelectedBones=True, maximumInfluences=max(1, len(joints)),
+                               obeyMaxInfluences=False)[0]
+    if weights is not None:
+        mine = oma.MFnSkinCluster(om.MSelectionList().add(cluster).getDependNode(0))
+        order = [p.fullPathName() for p in mine.influenceObjects()]
+        shape = _dag(_mesh_shape(copied))
+        mine.setWeights(shape, _vertices(om.MFnMesh(shape).numVertices), om.MIntArray([order.index(j) for j in joints]),
+                        om.MDoubleArray(weights), False)
+    return cluster
+
+
 class _MovingBackground(object):
     """動く BG 1 つ分。frames で sample を呼んだ後、build で仮の骨とメッシュを作る (元の物は触らない)。"""
 
@@ -563,38 +860,6 @@ class _MovingBackground(object):
         return {"joint": joint, "rest": rest, "ref": ref, "rigid": rigid, "scale": scale, "parent": parent,
                 "resized": max(abs(v - 1.0) for row in scale for v in row) > 1e-5}
 
-    def _copy_mesh(self, part, data, matrix):
-        """メッシュの写しをワールドの位置で作る。戻り値はトランスフォーム。"""
-        transform = _long(cmds.createNode("transform", name=":%s:%s_geo" % (REF_NAMESPACE, self.names[part["path"]]), skipSelect=True))
-        self.meshes.append(transform)
-        om.MFnMesh().copy(data, om.MSelectionList().add(transform).getDependNode(0))
-        shape = _mesh_shape(transform)
-        flipped = matrix.det3x3() < 0
-        if flipped:
-            cmds.polyNormal(shape, normalMode=0, userNormalMode=1, constructionHistory=False)
-        mesh = om.MFnMesh(_dag(shape))
-        normals = None
-        if any(mesh.isNormalLocked(i) for i in range(mesh.numNormals)):
-            turn = matrix.inverse().transpose()
-            table = [(om.MVector(n) * turn).normal() * (-1.0 if flipped else 1.0) for n in mesh.getNormals()]
-            counts, ids = mesh.getNormalIds()
-            normals = ([table[i] for i in ids], [f for f, c in enumerate(counts) for _ in range(c)], mesh.getVertices()[1])
-        mesh.setPoints(om.MPointArray([p * matrix for p in mesh.getPoints()]))
-        if normals:
-            mesh.setFaceVertexNormals(*normals)
-        mesh.updateSurface()
-        source = _dag(part["shape"])
-        shaders, faces = om.MFnMesh(source).getConnectedShaders(source.instanceNumber())
-        groups = [om.MFnDependencyNode(s).name() for s in shaders] or ["initialShadingGroup"]
-        if len(groups) == 1:
-            cmds.sets(shape, edit=True, forceElement=groups[0])
-        else:
-            for index, group in enumerate(groups):
-                mine = ["%s.f[%d]" % (transform, i) for i, g in enumerate(faces) if g == index]
-                if mine:
-                    cmds.sets(mine, edit=True, forceElement=group)
-        return transform
-
     def build(self):
         """仮の骨とメッシュを作る。骨で表せなければ _NotRigid。"""
         import maya.api.OpenMayaAnim as oma
@@ -639,31 +904,19 @@ class _MovingBackground(object):
             return leaves[path]
 
         for part in parts:
+            weights, label = None, self.names[part["path"]] + "_geo"
             if part["deforms"]:
-                skin = oma.MFnSkinCluster(om.MSelectionList().add(part["skin"]).getDependNode(0))
-                source = _dag(part["shape"])
-                plug = "%s.input[%d].inputGeometry" % (part["skin"], skin.indexForOutputShape(source.node()))
-                data = om.MSelectionList().add(plug).getPlug(0).asMObject()
-                count = om.MFnMesh(source).numVertices
-                if om.MFnMesh(data).numVertices != count:
+                data, count, influences, weights = _skin_data(part["skin"], part["shape"])
+                if om.MFnMesh(_dag(part["shape"])).numVertices != count:
                     raise _NotRigid(u"形が変わる")
-                component = om.MFnSingleIndexedComponent()
-                vertices = component.create(om.MFn.kMeshVertComponent)
-                component.setCompleteData(count)
-                weights, width = skin.getWeights(source, vertices)
-                bones = [leaf(p.fullPathName()) for p in skin.influenceObjects()]
-                copied = self._copy_mesh(part, data, om.MMatrix(cmds.getAttr(part["skin"] + ".geomMatrix")))
+                bones = [leaf(p) for p in influences]
+                copied = _copy_mesh(label, part["shape"], data, om.MMatrix(cmds.getAttr(part["skin"] + ".geomMatrix")))
             else:
                 bones = [leaf(part["path"])]
                 data = om.MSelectionList().add(part["shape"] + ".outMesh").getPlug(0).asMObject()
-                copied = self._copy_mesh(part, data, self.matrices[part["path"]][bones[0]["ref"]])
-            cluster = cmds.skinCluster([b["joint"] for b in bones], copied, toSelectedBones=True,
-                                       maximumInfluences=max(1, len(bones)), obeyMaxInfluences=False)[0]
-            if part["deforms"]:
-                mine = oma.MFnSkinCluster(om.MSelectionList().add(cluster).getDependNode(0))
-                order = [p.fullPathName() for p in mine.influenceObjects()]
-                mine.setWeights(_dag(_mesh_shape(copied)), vertices,
-                                om.MIntArray([order.index(b["joint"]) for b in bones]), weights, False)
+                copied = _copy_mesh(label, part["shape"], data, self.matrices[part["path"]][bones[0]["ref"]])
+            self.meshes.append(copied)
+            _bind_skin(copied, [b["joint"] for b in bones], weights)
             part["copy"] = _mesh_shape(copied)
         self.shown = parts
         self.bones = list(made.values()) + [b for b in leaves.values() if b not in made.values()]
@@ -875,7 +1128,7 @@ def frame_range():
 
 def export_characters(folder, characters=None, start=None, end=None, edit_mode="fk", include_hidden=False,
                       textures=True, progress=None, content="mesh", cameras=None,
-                      backgrounds=None, effects=None, moving_format="fbx"):
+                      backgrounds=None, effects=None, moving_format="fbx", bind_pose=False):
     """HumanIK のキャラクターを書き出す。
 
     characters      HIKCharacterNode の名前の一覧。None なら全部
@@ -887,6 +1140,7 @@ def export_characters(folder, characters=None, start=None, end=None, edit_mode="
     cameras         一緒に書き出すカメラ (トランスフォーム) の一覧。None ならカメラは書き出さない。初めの 1 台がカメラ カットになる
     backgrounds     一緒に書き出す BG・小物 (find_backgrounds の中から)。None なら書き出さない
     moving_format   動く BG の形式 ("fbx" / "alembic")。"fbx" でも、骨で表せない物 (変形・表示の切り替え) は Alembic にして知らせる
+    bind_pose       バインドポーズのモデル (骨格 + メッシュ。動きなし) も <キャラクター>_bindpose.fbx に書き出す
     effects         一緒に書き出す Dummy Effect Maker のエフェクト (find_effects の中から)。None なら書き出さない
     戻り値: {"manifest": JSON のパス, "characters": [...], "warnings": [...]}
     """
@@ -986,8 +1240,16 @@ def export_characters(folder, characters=None, start=None, end=None, edit_mode="
                 if proxies:
                     cmds.delete(proxies)
                     proxies = []
+            if bind_pose:
+                if content == "anim":
+                    meshes = [m for kind in character_meshes(joints)[:2] for m in kind]
+                    meshes = (meshes if include_hidden else [m for m in meshes if _visible(m)]) or meshes
+                real = [m for m in meshes if not m.endswith(PROXY_SUFFIX)]
+                for note in _export_bind_pose(os.path.join(folder, item["name"] + BIND_SUFFIX + ".fbx"), item, joints, real):
+                    warnings.append(u"%s (バインドポーズ): %s" % (item["node"], note))
             exported.append({"name": item["name"], "node": item["node"], "file": item["name"] + ".fbx",
                              "reference": item["name"] + REF_SUFFIX + ".fbx" if content == "anim" else None,
+                             "bind_pose": item["name"] + BIND_SUFFIX + ".fbx" if bind_pose else None,
                              "materials": colors,
                              "root": item["root"].split("|")[-1].split(":")[-1],
                              "hik": dict((key, value.split("|")[-1].split(":")[-1])
@@ -1186,6 +1448,8 @@ def show():
         cmds.menuItem(label=label)
     hidden = cmds.checkBox(label=u"非表示のメッシュも書き出す (メッシュも書き出す時)", value=False)
     textures = cmds.checkBox(label=u"テクスチャを FBX に埋め込む", value=True)
+    bind_pose = cmds.checkBox(label=u"バインドポーズの FBX も書き出す (動きなしのモデル)", value=False,
+                              annotation=u"スキニングした時のポーズの、骨格とメッシュを <キャラクター>_bindpose.fbx に書き出します")
 
     use_camera = cmds.checkBox(label=u"カメラも書き出す (選んだ物だけ)", value=False)
     camera_list = cmds.textScrollList(allowMultiSelection=True, height=70, enable=False)
@@ -1246,7 +1510,8 @@ def show():
                 progress=lambda i, n, name: print(u"[HIK → Unreal] %d/%d %s" % (i + 1, n, name)),
                 content=CONTENTS[cmds.optionMenuGrp(kind, query=True, select=True) - 1][0], cameras=cameras,
                 backgrounds=chosen[0], effects=chosen[1],
-                moving_format=MOVING_FORMATS[cmds.optionMenuGrp(moving, query=True, select=True) - 1][0])
+                moving_format=MOVING_FORMATS[cmds.optionMenuGrp(moving, query=True, select=True) - 1][0],
+                bind_pose=cmds.checkBox(bind_pose, query=True, value=True))
             message = u"キャラクター %d 体%sを書き出しました。\n\nUnreal Engine の「ツール → Python スクリプトを実行...」で、次のファイルを選んでください:\n%s" % (
                 len(result["characters"]), u"".join(
                     text % count for text, count in ((u"・カメラ %d 台", len(result["cameras"])),
