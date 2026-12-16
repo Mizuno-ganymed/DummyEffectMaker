@@ -12,6 +12,9 @@
     **写し** (`hik_to_unreal/_dfx/`)。写しは手で直さず、元を直して `python scripts/build_dist.py --sync` (単体テストが同じ中身かを確かめる。
     zip を作る時は自動)。元を直したら `tests/hik_to_unreal_verify.py` も通す (`export_models`・`import_cache`・`make_material`・
     `assign_materials`・`add_material_tracks` を直接呼んでいる)
+  - 図付きの説明書は `hik_to_unreal/manual.html` (1 ファイルで完結。ウインドウの「説明書」ボタンが開く。zip の一番上にも入る)。
+    ウインドウの項目・動きを変えたら README と一緒に直し、版を上げたら説明書の版も直す (単体テストが確かめる)。
+    ウインドウの絵は中に埋め込んだ画像なので、項目を変えたら撮り直す
 - `composition_guide/` … 構図ガイド (下の「構図ガイド (独立したツール)」。0.3.0 までは Dummy Effect Maker のカメラ タブにあった)
 
 ## やり取りの約束

@@ -23,8 +23,10 @@ from __future__ import print_function
 import io
 import json
 import os
+import pathlib
 import re
 import shutil
+import webbrowser
 
 from maya import cmds, mel
 import maya.api.OpenMaya as om
@@ -32,6 +34,7 @@ import maya.api.OpenMaya as om
 FORMAT_VERSION = 4
 MANIFEST = "hik_characters.json"
 IMPORTER = "import_hik_to_unreal.py"
+MANUAL = "manual.html"
 WINDOW = "hikToUnrealWindow"
 TAIL = 2      # 終わりに足すフレーム数。Unreal はアニメーションの長さちょうどの時刻で先頭のポーズに戻るので、余分に書く
 PROXY_SUFFIX = "_hikProxy"
@@ -813,6 +816,22 @@ def _fit_height(form):
         window.move(window.x(), max(screen.top(), screen.bottom() - height - frame))
 
 
+def open_manual():
+    """図付きの説明書 (manual.html) をブラウザで開く。戻り値は開いた URL (無ければ None)。"""
+    path = os.path.join(_here(), MANUAL)
+    if not os.path.isfile(path):
+        cmds.confirmDialog(title=u"HumanIK → Unreal Engine", message=u"説明書が見つかりません: %s\n配布の zip の中の %s を開いてください"
+                           % (path.replace("\\", "/"), MANUAL))
+        return None
+    url = pathlib.Path(path).as_uri()      # 日本語のフォルダ名も通るように、% で書いた形にする
+    _launch(url)
+    return url
+
+
+def _launch(url):
+    webbrowser.open(url)
+
+
 def show():
     """書き出しのウインドウを開く。"""
     if cmds.window(WINDOW, exists=True):
@@ -822,7 +841,11 @@ def show():
     cmds.window(WINDOW, title=u"HumanIK → Unreal Engine", widthHeight=(480, 780))
     cmds.scrollLayout(childResizable=True)
     form = cmds.columnLayout(adjustableColumn=True, rowSpacing=6, columnOffset=("both", 8))
+    cmds.rowLayout(numberOfColumns=2, adjustableColumn=1, columnAttach2=("both", "right"))
     cmds.text(label=u"書き出すキャラクター (選んだ物だけ書き出します)", align="left", height=24)
+    cmds.button(label=u"説明書", width=70, height=22, command=lambda *_: open_manual(),
+                annotation=u"図付きの使い方と注意点を、ブラウザで開きます")
+    cmds.setParent(form)
     listing = cmds.textScrollList(allowMultiSelection=True, height=110)
     nodes = []
 

@@ -6,6 +6,8 @@ Maya 2027 と Unreal Engine 5.8 で確認。ほかのツール (Dummy Effect Mak
 
 ## 使い方
 
+図付きの使い方と注意点は [manual.html](manual.html) (ウインドウの右上の「説明書」ボタンでも開く)。
+
 1. **Maya**: 配布の `HikToUnreal_maya_<版>.zip` を展開して、`install.mel` をビューポートにドラッグ＆ドロップする (初めだけ)。
    シェルフの「HIK→UE」ボタン → キャラクターを選んで「書き出す」。書き出し先は、初めは今のプロジェクトの `data/<シーンの名前>_unreal`。ボタンが無ければ、スクリプト エディタの Python タブで次を実行
 

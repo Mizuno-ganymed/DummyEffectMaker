@@ -182,7 +182,8 @@ def run_maya_hik_to_unreal(tmp):
     src = os.path.join(tmp, "extracted_hik", "HikToUnreal_maya_%s" % ver)
     check("HumanIK → Unreal の zip: install.mel・説明書・ツール",
           all(os.path.isfile(os.path.join(src, n)) for n in (
-              "install.mel", "hik_to_unreal_install.py", "INSTALL.txt", "README.md", "hik_to_unreal/__init__.py",
+              "install.mel", "hik_to_unreal_install.py", "INSTALL.txt", "README.md", "manual.html", "hik_to_unreal/__init__.py",
+              "hik_to_unreal/manual.html",
               "hik_to_unreal/maya_export.py", "hik_to_unreal/import_hik_to_unreal.py", "hik_to_unreal/_dfx/tools/export_models.py",
               "hik_to_unreal/_dfx/unreal/import_shot.py")))
     dest = os.path.join(tmp, "user_maya_scripts_hik")
@@ -197,6 +198,13 @@ def run_maya_hik_to_unreal(tmp):
     check("HumanIK → Unreal: install.mel で入る (入れた所から読み込まれる)",
           where == os.path.normcase(os.path.join(dest, "hik_to_unreal")) and hik_to_unreal.__version__ == ver, where)
     cmds.file(new=True, force=True)
+    opened, launch = [], maya_export._launch
+    maya_export._launch = opened.append      # ブラウザは開かない
+    url = maya_export.open_manual()
+    maya_export._launch = launch
+    check("HumanIK → Unreal: 「説明書」ボタンが、入れた場所の説明書を開く",
+          opened == [url] and url.startswith("file:///") and url.endswith("/user_maya_scripts_hik/hik_to_unreal/manual.html"), str(url))
+
     cmds.loadPlugin("mayaHIK", quiet=True)
     character = cmds.createNode("HIKCharacterNode", name="distChar")
     parent = None

@@ -6,7 +6,7 @@
 
 maya_export.py が Maya の中、import_hik_to_unreal.py が Unreal Engine の中で動く (書き出し先にコピーされる)。
 """
-__version__ = "1.2.1"
+__version__ = "1.3.0"
 
 
 def show():

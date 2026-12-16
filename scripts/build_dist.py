@@ -202,6 +202,7 @@ def build_hik_to_unreal(out_dir=None):
         z.write(os.path.join(HIK_DIST_SRC, "hik_to_unreal_install.py"), top + "/hik_to_unreal_install.py")
         z.writestr(top + "/INSTALL.txt", _text(os.path.join(HIK_DIST_SRC, "INSTALL_maya.txt"), ver))
         z.write(os.path.join(REPO, HIK_PACKAGE, "README.md"), top + "/README.md")
+        z.write(os.path.join(REPO, HIK_PACKAGE, "manual.html"), top + "/manual.html")      # 入れる前に読む用
     return path
 
 

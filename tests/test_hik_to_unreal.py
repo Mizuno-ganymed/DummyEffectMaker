@@ -21,3 +21,15 @@ def test_hik_does_not_import_other_tools():
                 text = io.open(os.path.join(folder, name), encoding="utf-8").read()
                 for tool in ("dummy_effect_maker", "composition_guide"):
                     assert "import " + tool not in text and "from " + tool not in text, (name, tool)
+
+
+def test_hik_manual():
+    """説明書: 版が同じ、1 ファイルで完結 (外部の読み込みなし)、ページの中のリンク先がある。"""
+    import re
+    read = lambda *p: io.open(os.path.join(REPO, "hik_to_unreal", *p), encoding="utf-8").read()
+    page = read("manual.html")
+    version = re.search(r'__version__ = "([^"]+)"', read("__init__.py")).group(1)
+    assert u"版 %s " % version in page
+    assert not re.findall(r'(?:src|href)="(?!#|data:)[^"]*"|https?://|@import|url\((?!#)', page)
+    missing = set(re.findall(r'href="#([^"]+)"', page)) - set(re.findall(r'id="([^"]+)"', page))
+    assert not missing, missing
