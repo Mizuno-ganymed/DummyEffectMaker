@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
 """書き出し (Unreal 用) の「モデルも書き出す」: ダミーの形と動きを Alembic に、色・テクスチャを JSON に書く。
 
-Unreal Engine 側は、一緒に置く読み込みスクリプト (unreal/import_shot.py → 書き出し先の import_to_unreal.py) が、
+Unreal Engine 側は、一緒に置く読み込みスクリプト (unreal/import_shot.py → 書き出し先の import_DFX_to_unreal.py) が、
 ジオメトリキャッシュ・マテリアル・レベルシーケンスを組み立てる。
 
     <名前>.json                 ショットのファイル (effects[].model と models が増える)
     <名前>_models/<ルート>.abc   エフェクトごとの形と動き (ワールド空間・表示/非表示込み)
     <名前>_models/*.png          マテリアルのテクスチャ (元の絵のコピー、または焼いた絵)
-    import_to_unreal.py         Unreal Engine の「Python スクリプトを実行」で選ぶ
+    import_DFX_to_unreal.py     Unreal Engine の「Python スクリプトを実行」で選ぶ
 
 マテリアルの見分け方: Alembic のフェースセットの名前 (= シェーディンググループの名前) が、Unreal のマテリアルの枠の名前になる。
 Maya の AbcExport は「オブジェクト全体」への割り当てをフェースセットに書かないので、書き出す間だけフェースごとの
@@ -27,7 +27,7 @@ from ..core import ToolError
 from ..core import exchange as xc
 
 MODELS_SUFFIX = "_models"
-IMPORTER_NAME = "import_to_unreal.py"
+IMPORTER_NAME = "import_DFX_to_unreal.py"
 BAKE_SIZE = 128          # 焼くテクスチャの 1 辺 (画素)
 ABC_PLUGIN = "AbcExport"
 TWIN_SUFFIX = "__dfx"    # フェースセットを 2 組に分けるための、もう 1 つのシェーディンググループの名前の後ろ

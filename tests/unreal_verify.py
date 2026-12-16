@@ -4,7 +4,7 @@
     python tests/unreal_verify.py
 
 1. mayapy でシーンを作って書き出す (一時フォルダ。日本語の入ったフォルダ)
-2. Unreal Engine を画面なしで起動して (一時フォルダに作ったプロジェクト)、書き出し先の import_to_unreal.py で読み込む
+2. Unreal Engine を画面なしで起動して (一時フォルダに作ったプロジェクト)、書き出し先の import_DFX_to_unreal.py で読み込む
 3. できた物 (ジオメトリ キャッシュ・マテリアル・レベルシーケンス・カメラ) を調べる
 
 場所が違う時は、環境変数 DFX_MAYAPY / DFX_UNREAL (UnrealEditor-Cmd.exe) で指定する。
@@ -151,7 +151,7 @@ def unreal_part(work):
         effects = dict((e["name"], e) for e in shot["effects"])
         models = dict(effects, **dict((o["name"], o) for o in shot["objects"]))      # エフェクトと、一緒に書き出したモデル
         spec = importlib.util.spec_from_file_location(
-            "dfx_import", os.path.join(os.path.dirname(shot_path), "import_to_unreal.py"))
+            "dfx_import", os.path.join(os.path.dirname(shot_path), "import_DFX_to_unreal.py"))
         imp = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(imp)
         unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).new_level("/Game/VerifyMap")

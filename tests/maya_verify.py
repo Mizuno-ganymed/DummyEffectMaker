@@ -4736,6 +4736,28 @@ def t41_export_shot():
               str(c["track"]["t"]))
     finally:
         cmds.upAxis(axis="y")
+    # 画ぶれ・手ブレを、カメラ以外の物に付けたシーン (dfx_camera がカメラではない)
+    from dummy_effect_maker.tools import hand_shake as hs
+    cam = _weather_scene(frames=(1, 6))
+    hero, prop = cmds.polyCube(name="hero")[0], cmds.polyCube(name="prop")[0]
+    for tool, node in ((cs.CameraShakeTool, hero), (hs.HandShakeTool, prop), (cs.CameraShakeTool, cam)):
+        cmds.select(node)
+        run_tool(tool)
+    for label, picked in (("何も選ばない", []), ("ぶらした物も一緒に書き出す", [hero, prop])):
+        dialog.answer = os.path.join(tmp, "shake%d" % len(picked))
+        cmds.fileDialog2 = dialog
+        try:
+            cmds.select(picked, replace=True) if picked else cmds.select(clear=True)
+            shot = xc.read_shot(run_tool(es.ExportShotTool, range_mode=es.RANGE_TIMELINE))
+        finally:
+            cmds.fileDialog2 = orig
+        objects = dict((o["name"], o["model"]) for o in shot.get("objects", []))
+        check("カメラ以外に付けた画ぶれ・手ブレ: 書き出せる。カメラに入るのは本当のカメラだけ (%s)" % label,
+              [c["name"] for c in shot["cameras"]] == ["shotCam1"]
+              and sorted(e["links"].get("dfx_camera") for e in shot["effects"]) == ["hero", "prop", "shotCam1"]
+              and sorted(objects) == sorted(picked), str((shot["cameras"], sorted(objects)))[:200])
+    check("ぶらした物は、ぶれ込みの動きで書き出す (全フレーム)",
+          all("frames" not in objects[n] for n in (hero, prop)), str([objects[n].get("frames") for n in objects]))
     err = None
     new_scene()
     try:

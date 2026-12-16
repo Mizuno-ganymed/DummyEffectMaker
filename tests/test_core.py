@@ -2034,7 +2034,7 @@ def test_export_models_opaque_and_png():
         raw = zlib.decompress(data[start:start + size])
         assert len(raw) == 2 * (1 + 2 * 4)
         assert tuple(raw[1:5]) == (255, 0, 64, 255) and tuple(raw[5:9]) == (255, 0, 64, 0)
-    assert em.TWIN_SUFFIX == "__dfx" and em.IMPORTER_NAME == "import_to_unreal.py"
+    assert em.TWIN_SUFFIX == "__dfx" and em.IMPORTER_NAME == "import_DFX_to_unreal.py"
 
 
 def test_unreal_importer_is_standalone():

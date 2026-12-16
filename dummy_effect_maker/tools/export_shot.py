@@ -20,7 +20,7 @@ RANGE_TIMELINE = u"タイムスライダーの範囲"
 RANGE_CUSTOM = u"指定した範囲"
 FILE_FILTER = u"ショット (*.json)"
 MODELS_TIP = (u"ダミーの形と動き (Alembic)・色・テクスチャも書き出します (<名前>_models フォルダ)。\n"
-              u"同じフォルダにできる import_to_unreal.py を、Unreal Engine の「ツール → Python スクリプトを実行」で選ぶと、\n"
+              u"同じフォルダにできる import_DFX_to_unreal.py を、Unreal Engine の「ツール → Python スクリプトを実行」で選ぶと、\n"
               u"ダミーの見た目のまま、レベルシーケンスまで読み込みます。\n"
               u"OFF にすると、今までどおり JSON (タイミング・配置・パラメータ) だけ書き出します。")
 
@@ -141,15 +141,20 @@ def build_shot(cmds, mu, roots, start, end):
         effect = export_effect(cmds, mu, space, root, frames)
         shot["effects"].append(effect)
         cam = effect["links"].get("dfx_camera")
-        if cam and cam not in cameras:
+        # 画ぶれ・手ブレは、カメラ以外の物 (キャラクターなど) にも付けられる。その時の dfx_camera はカメラではない
+        if cam and cam not in cameras and _is_camera(cmds, cam):
             cameras.append(cam)
     for node in cmds.ls(selection=True, long=True) or []:
-        if cmds.listRelatives(node, shapes=True, type="camera") and node not in cameras:
+        if node not in cameras and _is_camera(cmds, node):
             cameras.append(node)
-    shot["cameras"] = [export_camera(cmds, space, c, frames) for c in cameras if cmds.objExists(c)]
+    shot["cameras"] = [export_camera(cmds, space, c, frames) for c in cameras]
     for effect in shot["effects"]:  # つながりは短い名前で書く
         effect["links"] = dict((k, v.split("|")[-1]) for k, v in effect["links"].items())
     return shot
+
+
+def _is_camera(cmds, node):
+    return bool(cmds.objExists(node) and cmds.listRelatives(node, shapes=True, type="camera"))
 
 
 def frame_list(start, end):

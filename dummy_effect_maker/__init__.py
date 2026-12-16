@@ -13,7 +13,7 @@ from __future__ import absolute_import
 import importlib
 import sys
 
-__version__ = "0.6.0"
+__version__ = "0.6.2"
 
 _window = None
 

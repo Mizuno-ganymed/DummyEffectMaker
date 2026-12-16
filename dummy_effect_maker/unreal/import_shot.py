@@ -3,10 +3,10 @@
 
 使い方 (Unreal Engine 5 のエディタ):
     1. 読み込み先のレベルを開いておく
-    2. メニューの「ツール → Python スクリプトを実行...」で、このファイル (書き出し先の import_to_unreal.py) を選ぶ
+    2. メニューの「ツール → Python スクリプトを実行...」で、このファイル (書き出し先の import_DFX_to_unreal.py) を選ぶ
        (同じフォルダのショットを読み込む。2 つ以上あれば、選ぶ画面が出る)
     出力ログの「Cmd」を「Python」に変えて、次のように打ってもよい:
-        "D:/shots/import_to_unreal.py" "D:/shots/cut010.json"
+        "D:/shots/import_DFX_to_unreal.py" "D:/shots/cut010.json"
 
 できる物 (コンテンツ ブラウザの /Game/DummyEffectMaker/<ショットの名前>/):
     GC_<エフェクト>     形と動き (ジオメトリ キャッシュ)。一緒に書き出したモデル (キャラクター・背景など) も同じ
@@ -78,7 +78,7 @@ def read_shot(path):
         raise ImportError_(u"Dummy Effect Maker のショットのファイルではありません: %s" % path)
     if data.get("version", 0) > FORMAT_VERSION:
         raise ImportError_(u"新しい形式のファイルです (形式 %s。このスクリプトは %d まで)。"
-                           u"新しい import_to_unreal.py を使ってください" % (data.get("version"), FORMAT_VERSION))
+                           u"新しい import_DFX_to_unreal.py を使ってください" % (data.get("version"), FORMAT_VERSION))
     return data
 
 

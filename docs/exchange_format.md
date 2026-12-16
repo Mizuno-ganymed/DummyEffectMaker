@@ -11,7 +11,7 @@ Maya / Blender のプレビズで作ったダミーエフェクトを、Unreal E
 タイミングと配置はプレビズが正本 (Unreal で直したものは戻さない)。
 
 Maya の書き出しで「モデルも書き出す」が ON (既定) の時は、プレビズの見た目 (板や丸のメッシュと、その動き・色) も
-一緒に書き出す (下の「モデル」)。書き出し先にできる `import_to_unreal.py` (`dummy_effect_maker/unreal/import_shot.py` のコピー)
+一緒に書き出す (下の「モデル」)。書き出し先にできる `import_DFX_to_unreal.py` (`dummy_effect_maker/unreal/import_shot.py` のコピー)
 を Unreal Engine の「ツール → Python スクリプトを実行」で選ぶと、ダミーの見た目のままレベルシーケンスまで読み込む。
 
 ## 空間と単位
@@ -113,7 +113,7 @@ Unreal への変換 (読み込み時。Unreal は左手系・Z が上・セン�
 | `group` | 大まかな分類 (`bullets` / `camera` / `burst` / `particles` / `layers` / `motion` / `control`) |
 | `params` | ルートのパラメータの値。色は `[r, g, b]` (0〜1)、選択肢は選んだ項目の文字列 (日本語)。不透明度・ばらつきなどの割合は、画面では 0〜100 で見せていても、ここでは 0〜1 |
 | `param_info` | パラメータの定義 (表示名・種類・既定値・範囲・選択肢・すぐ反映か) |
-| `links` | つながった物 (カメラ・風・付けたオブジェクト・弾のルートなど)。名前は短い名前 |
+| `links` | つながった物 (カメラ・風・付けたオブジェクト・弾のルートなど)。名前は短い名前。画ぶれ・手ブレの `dfx_camera` は「ぶらす物」で、カメラとは限らない (カメラだけが `cameras` に入る) |
 | `controls` | 動かして決める物 (ロケータ・範囲の箱・出る場所・中心の円など) の動き。`role` はルートの子なら `child`、つながりならアトリビュート名 |
 | `data` | 種類ごとの追加の情報 (下) |
 
@@ -140,11 +140,11 @@ cut010.json                  ショットのファイル
 cut010_models/dfx_nuke1.abc  エフェクトごとの形と動き (Alembic)
 cut010_models/hero.abc       一緒に書き出したモデル (エフェクト以外。下の objects)
 cut010_models/*.png          テクスチャ (元の絵のコピー、または焼いた絵)
-import_to_unreal.py          Unreal Engine 用の読み込みスクリプト
+import_DFX_to_unreal.py      Unreal Engine 用の読み込みスクリプト
 ```
 
 ```json
-"models": {"format": "alembic", "folder": "cut010_models", "importer": "import_to_unreal.py",
+"models": {"format": "alembic", "folder": "cut010_models", "importer": "import_DFX_to_unreal.py",
            "frames": [1, 121], "twin_suffix": "__dfx", "up_axis": "y", "linear_unit": "cm"}
 ```
 
@@ -201,7 +201,7 @@ import_to_unreal.py          Unreal Engine 用の読み込みスクリプト
 - 動かないモデルは 1 フレーム分だけ書いて、`model.frames` に範囲を書く
 - エフェクトが 1 つも無く、`objects` だけのファイルもある (`effects` は空)
 
-### Unreal Engine 側 (import_to_unreal.py)
+### Unreal Engine 側 (import_DFX_to_unreal.py)
 
 `/Game/DummyEffectMaker/<ショットの名前>/` に、`GC_<エフェクト>` (ジオメトリ キャッシュ)・`MI_<マテリアル>`・`T_<テクスチャ>`・
 `LS_<ショットの名前>` (レベルシーケンス) を作り、開いているレベルにアクタとカメラを置く。

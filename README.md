@@ -962,9 +962,9 @@ Maya 側:
 3. 保存先を選ぶ (既定はプロジェクトの `data/dfx_shots/`)。例えば `cut010` という名前にすると、次の物ができる
 
 ```
-cut010.json            ショットのファイル
-cut010_models/         エフェクト・モデルごとの Alembic (.abc) と、テクスチャ (.png など)
-import_to_unreal.py    Unreal Engine 用の読み込みスクリプト
+cut010.json              ショットのファイル
+cut010_models/           エフェクト・モデルごとの Alembic (.abc) と、テクスチャ (.png など)
+import_DFX_to_unreal.py  Unreal Engine 用の読み込みスクリプト
 ```
 
 Unreal Engine 側 (5.8 で確認):
@@ -972,7 +972,7 @@ Unreal Engine 側 (5.8 で確認):
 1. 「編集 → プラグイン」で **Python Editor Script Plugin**・**Editor Scripting Utilities**・**Sequencer Scripting** を
    有効にして、エディタを再起動する (プロジェクトごとに最初の 1 回だけ。**Alembic Importer**・**Geometry Cache** も使うが、
    こちらは最初から有効。足りない時は、読み込みスクリプトが名前を出して知らせる)
-2. 読み込み先のレベルを開いて、「**ツール → Python スクリプトを実行...**」で、書き出し先の `import_to_unreal.py` を選ぶ
+2. 読み込み先のレベルを開いて、「**ツール → Python スクリプトを実行...**」で、書き出し先の `import_DFX_to_unreal.py` を選ぶ
    (同じフォルダのショットを読み込む。ショットが 2 つ以上ある時は、選ぶ画面が出る)
 3. コンテンツ ブラウザの `/Game/DummyEffectMaker/<ショットの名前>/` に、ジオメトリ キャッシュ (`GC_`)・マテリアル (`MI_`)・
    テクスチャ (`T_`)・レベルシーケンス (`LS_<ショットの名前>`) ができ、レベルにエフェクトとカメラが置かれて、
@@ -1315,7 +1315,7 @@ dummy_effect_maker/
     export_objects.py  書き出しの「選択したモデルも書き出す」(選択 → モデル、動かない物の見分け、普通のマテリアル → 色)
     bake.py            ベイク
     cleanup.py         全削除
-  unreal/import_shot.py  Unreal Engine 用の読み込みスクリプト (単独で動く。書き出し先に import_to_unreal.py としてコピーされる)
+  unreal/import_shot.py  Unreal Engine 用の読み込みスクリプト (単独で動く。書き出し先に import_DFX_to_unreal.py としてコピーされる)
   blender/             Blender 版 (bpy を使う。Blender の中でだけ読み込む)
     runtime.py         ルート・パラメータ (カスタムプロパティ)・毎フレームの更新
     ui.py              Param からオペレーターとサイドバーのパネルを自動で作る
